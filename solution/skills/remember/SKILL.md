@@ -1,0 +1,47 @@
+---
+name: remember
+description: Keep a project decision, rule or correction the person made in passing, with who said it, when and why, scoped to where it applies and with an end condition if it has one. Use when the person agrees, decides or corrects something that a later session should know.
+---
+
+# Remember a decision
+
+Keep things a later session must know: "we use pnpm", "leave the checkout page alone until the redesign
+is merged", "don't edit files in src/gen, they're generated". Skip one-off instructions for this task only.
+
+## Before you save
+
+1. Run `nsit list`. If a rule on the same subject exists, update it instead of adding a new one
+   (contradicting lines are worse than none).
+2. You need the **why**. If the person didn't say it, ask once in a short question.
+3. Never put a secret value (key, token, password, a value from `.env`) in a rule. Describe it instead:
+   "the API key lives in `.env` as `PAYMENTS_KEY`".
+
+## Save it
+
+```bash
+nsit add --rule "Use pnpm, not npm." \
+         --why "The lockfile is pnpm-lock.yaml; npm creates a second lockfile." \
+         --who "Sara (agreed with Davit)" \
+         --scope global
+```
+
+Choose the narrowest scope that fits:
+
+| scope | when | extra option |
+|---|---|---|
+| `global` | applies everywhere in the project | none |
+| `paths` | only in some folders or files | `--paths 'src/api/**,*.sql'` |
+| `task` | only for a kind of task | `--task 'release,deploy,migration'` |
+| `moment` | only before a certain command or edit | `--moment 'Bash(git push*)'` |
+
+Add `--expires-when` when the rule has an end: `date:2026-12-10`, `merged:feature/redesign`, `tag:v2.0`,
+`file-exists:<path>`, `file-missing:<path>`.
+
+Add `--avoid` with a command regex or path glob when the rule forbids an action, so it can be blocked
+if it keeps getting broken. Add `--anchors` with the paths or names the rule depends on, so it can be
+flagged when the code moves.
+
+Run `nsit` as one plain command (no pipes, `&&`, redirects or `$(...)`): the plugin approves exactly that
+shape on its own, so it also works in headless runs where nobody answers a permission prompt.
+
+Then tell the person in one line what you kept and where.

@@ -1,0 +1,154 @@
+#!/usr/bin/env bash
+# nsit: the one writer for never-say-it-twice rules. Hooks and Claude both go through it, so every rule
+# is redacted, deduplicated and stored the same way. Plain bash 3.2, no network calls.
+#
+# Store, inside the project:  .claude/nsit/rules/<id>.md    one active rule per file
+#                             .claude/nsit/archive/<id>.md  expired or superseded rules
+#                             .claude/nsit/state/           counters, failure fingerprints
+set -u
+# shellcheck source=../lib/common.sh
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/lib/common.sh"
+
+usage() {
+  cat <<'USAGE'
+nsit: rules with receipts for this project
+
+  nsit add --rule TEXT --why TEXT [--who NAME] [--scope global|paths|task|moment]
+           [--paths 'src/api/**,docs/*.md'] [--task 'release,deploy'] [--moment 'Bash(git push*)']
+           [--avoid PATTERN] [--expires-when COND] [--anchors 'path,symbol'] [--id SLUG]
+  nsit list [--all]            active rules (--all: archive too)
+  nsit show ID                 one rule with its receipt
+  nsit digest                  short summary of project-wide rules (used at session start)
+  nsit redact                  stdin -> stdout with secrets removed
+
+  Not built yet: check (expiry and staleness), supersede, learn, tidy.
+
+COND for --expires-when: date:YYYY-MM-DD | merged:<branch> | tag:<name> | file-exists:<path> | file-missing:<path>
+USAGE
+}
+
+die() { echo "nsit: $*" >&2; exit 1; }
+
+# One line, redacted: the only way a value reaches disk.
+clean() { printf '%s' "$1" | tr '\r\n' '  ' | nsit_redact; }
+
+slug() {
+  printf '%s' "$1" | tr '[:upper:]' '[:lower:]' | tr -cs 'a-z0-9' '-' | cut -c1-48 | sed -E 's/^-+|-+$//g'
+}
+
+cmd_add() {
+  local rule="" why="" who="" scope="global" paths="" task="" moment="" avoid="" expires="" anchors="" id=""
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --rule) rule="$2"; shift 2 ;;
+      --why) why="$2"; shift 2 ;;
+      --who) who="$2"; shift 2 ;;
+      --scope) scope="$2"; shift 2 ;;
+      --paths) paths="$2"; shift 2 ;;
+      --task) task="$2"; shift 2 ;;
+      --moment) moment="$2"; shift 2 ;;
+      --avoid) avoid="$2"; shift 2 ;;
+      --expires-when) expires="$2"; shift 2 ;;
+      --anchors) anchors="$2"; shift 2 ;;
+      --id) id="$2"; shift 2 ;;
+      *) die "unknown option for add: $1" ;;
+    esac
+  done
+  [ -n "$rule" ] || die "add needs --rule"
+  [ -n "$why" ] || die "add needs --why (ask the person why, once, if they didn't say)"
+  case "$scope" in global|paths|task|moment) ;; *) die "--scope must be global, paths, task or moment" ;; esac
+  [ -n "$who" ] || who="$(git config user.name 2>/dev/null || true)"
+  [ -n "$who" ] || who="the person in the session"
+  [ -n "$id" ] || id="$(slug "$rule")"
+  id="$(slug "$id")"
+  [ -n "$id" ] || die "could not make an id from the rule"
+
+  nsit_init_store || die "cannot create $NSIT_DIR"
+  local file="$NSIT_RULES/$id.md"
+  # TODO(job 5): find rules on the same subject (id, anchors, wording) and supersede them instead.
+  [ ! -e "$file" ] || die "rule '$id' already exists: update it with supersede instead of adding a duplicate"
+
+  local before after
+  before="$rule $why $who $paths $task $moment $avoid $expires $anchors"
+  after="$(clean "$before")"
+  [ "$before" = "$after" ] || echo "nsit: removed something that looked like a secret before saving" >&2
+
+  {
+    echo "---"
+    echo "id: $id"
+    echo "rule: $(clean "$rule")"
+    echo "why: $(clean "$why")"
+    echo "who: $(clean "$who")"
+    echo "when: $(nsit_now)"
+    echo "scope: $scope"
+    echo "paths: $(clean "$paths")"
+    echo "task: $(clean "$task")"
+    echo "moment: $(clean "$moment")"
+    echo "avoid: $(clean "$avoid")"
+    echo "expires_when: $(clean "$expires")"
+    echo "anchors: $(clean "$anchors")"
+    echo "status: active"
+    echo "---"
+    echo
+    echo "$(clean "$rule")"
+    echo
+    echo "Why: $(clean "$why")"
+  } | write_atomic "$file" || die "could not write $file"
+  nsit_backup
+  echo "nsit: saved $id (.claude/nsit/rules/$id.md)"
+}
+
+one_line() {  # one_line FILE -> "- rule (why: ...; who, date) [id]"
+  local f="$1"
+  printf -- '- %s (why: %s; %s, %s) [%s]\n' \
+    "$(rule_get "$f" rule)" "$(rule_get "$f" why)" "$(rule_get "$f" who)" \
+    "$(rule_get "$f" when | cut -c1-10)" "$(rule_get "$f" id)"
+}
+
+cmd_list() {
+  local f
+  for f in "$NSIT_RULES"/*.md; do
+    [ -e "$f" ] || continue
+    printf '%s  %s\n' "$(rule_get "$f" scope)" "$(one_line "$f")"
+  done
+  if [ "${1:-}" = "--all" ]; then
+    for f in "$NSIT_ARCHIVE"/*.md; do
+      [ -e "$f" ] || continue
+      printf 'archived(%s)  %s\n' "$(rule_get "$f" status)" "$(one_line "$f")"
+    done
+  fi
+}
+
+cmd_show() {
+  [ -n "${1:-}" ] || die "show needs an id"
+  local f="$NSIT_RULES/$1.md"
+  [ -e "$f" ] || f="$NSIT_ARCHIVE/$1.md"
+  [ -e "$f" ] || die "no rule '$1'"
+  cat "$f"
+}
+
+cmd_digest() {
+  local f global="" scoped=0
+  for f in "$NSIT_RULES"/*.md; do
+    [ -e "$f" ] || continue
+    if [ "$(rule_get "$f" scope)" = "global" ]; then global="$global$(one_line "$f")
+"; else scoped=$((scoped + 1)); fi
+  done
+  [ -n "$global" ] || [ "$scoped" -gt 0 ] || return 0
+  echo "never-say-it-twice: rules this project agreed on (stored in .claude/nsit/rules/)."
+  [ -z "$global" ] || printf '%s' "$global"
+  [ "$scoped" -eq 0 ] || echo "$scoped more rule(s) apply only to certain folders, tasks or commands; they appear when relevant."
+}
+
+cmd_todo() { echo "nsit $1: not built yet" >&2; exit 0; }
+
+case "${1:-}" in
+  add) shift; cmd_add "$@" ;;
+  list) shift; cmd_list "$@" ;;
+  show) shift; cmd_show "$@" ;;
+  digest) cmd_digest ;;
+  redact) nsit_redact ;;
+  check|supersede|learn|tidy) cmd_todo "$1" ;;  # TODO(jobs 2, 4, 5)
+  -h|--help|help|"") usage ;;
+  *) usage >&2; exit 2 ;;
+esac
