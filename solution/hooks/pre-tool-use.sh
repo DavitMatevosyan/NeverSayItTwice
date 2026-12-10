@@ -25,7 +25,27 @@ if [ "$tool" = "Bash" ]; then
   esac
 fi
 
-[ -d "$NSIT_RULES" ] || exit 0
+[ -d "$NSIT_DIR" ] || exit 0
+session="$(printf '%s' "$input" | json_get session_id)"
+
+# Key logic: when Claude opens or edits a file a logic note describes, show the note (once per session).
+if [ "$tool" != "Bash" ] && [ -d "$NSIT_LOGIC" ]; then
+  rel="${target#"$NSIT_PROJECT"/}"
+  notes=""
+  for f in "$NSIT_LOGIC"/*.md; do
+    [ -e "$f" ] || continue
+    for a in $(rule_get "$f" anchors | tr ',' ' '); do
+      a="${a%/}"
+      # shellcheck disable=SC2254
+      case "$rel" in "$a"|"$a"/*) ;; $a) ;; *) continue ;; esac
+      shown_once "$session" "$(rule_get "$f" id)" && notes="$notes- $(rule_get "$f" name): $(rule_get "$f" how)$(w="$(rule_get "$f" why)"; [ -z "$w" ] || printf ' Why: %s' "$w") ($(rule_get "$f" who), $(rule_get "$f" dated))
+"
+      break
+    done
+  done
+  [ -z "$notes" ] || emit_context PreToolUse "never-say-it-twice: key logic for $rel, as recorded for this project:
+$notes"
+fi
 
 # TODO(job 6): for each active rule with `avoid` matching $target: count a break in state/;
 #              first time emit_context a reminder (rule, who, why); after 2 breaks emit_deny.

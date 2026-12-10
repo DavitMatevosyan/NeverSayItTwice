@@ -10,7 +10,7 @@ for kind in empty plain git monolith; do
 
   t "$kind: add saves a rule with its receipt"
   out="$(nsit add --rule 'Use pnpm, not npm' --why 'lockfile is pnpm' --who Davit 2>&1)"
-  contains "$out" "saved use-pnpm-not-npm"
+  contains "$out" "saved decision use-pnpm-not-npm"
   f="$PROJECT/.claude/nsit/rules/use-pnpm-not-npm.md"
   exists "$f"
   contains "$(cat "$f")" "why: lockfile is pnpm"
@@ -32,7 +32,7 @@ for kind in empty plain git monolith; do
   nsit add --rule 'API handlers return typed errors' --why 'clients switch on code' --scope paths --paths 'src/api/**' >/dev/null 2>&1
   out="$(json_start | hook session-start)"
   lacks "$out" "typed errors"
-  contains "$out" "1 more rule(s)"
+  contains "$out" "1 more decision(s)"
 
   cleanup_project
 done

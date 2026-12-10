@@ -33,7 +33,7 @@ t "a reset working copy gets its rules back from the backup"
 nsit add --rule 'Keep me' --why 'survive resets' >/dev/null 2>&1
 rm -rf "$PROJECT/.claude"
 out="$(json_start | hook session-start)"
-contains "$out" "restored 1 rule(s)"
+contains "$out" "restored 1 saved entries"
 contains "$out" "Keep me"
 exists "$PROJECT/.claude/nsit/rules/keep-me.md"
 

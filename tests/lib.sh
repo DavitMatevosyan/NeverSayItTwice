@@ -111,3 +111,77 @@ rep() { local i=0 s=""; while [ $i -lt "$2" ]; do s="$s$1"; i=$((i + 1)); done; 
 
 # test NAME: start a named test case (for failure messages).
 t() { T_NAME="$1"; }
+
+# add_docs: a README glossary, three ADRs (one boilerplate, one superseded, one MADR with deciders),
+# a CHANGELOG and a package.json version, the way real projects state them.
+add_docs() {
+  mkdir -p "$PROJECT/docs/adr" "$PROJECT/src/billing"
+  cat > "$PROJECT/README.md" <<'DOC'
+# Shop
+
+## Glossary
+
+- **Tenant**: one paying customer organisation; all data is partitioned by tenant.
+- **SKU** - stock keeping unit, the sellable variant of a product.
+- Cart: a basket that is not yet an order.
+
+| Term | Meaning |
+|---|---|
+| Order | a paid cart |
+
+Ledger
+: the append-only list of money movements.
+
+## Setup
+
+- Install: run make.
+DOC
+  cat > "$PROJECT/docs/adr/0001-record-architecture-decisions.md" <<'DOC'
+# 1. Record architecture decisions
+
+Date: 2024-01-10
+
+## Status
+
+Accepted
+
+## Decision
+
+We will use Architecture Decision Records.
+DOC
+  cat > "$PROJECT/docs/adr/0002-use-postgres.md" <<'DOC'
+# 2. Use Postgres for orders
+
+Date: 2024-02-01
+
+## Status
+
+Superseded by [3. Use Mongo](0003-use-mongo.md)
+
+## Decision
+
+Orders live in Postgres.
+DOC
+  cat > "$PROJECT/docs/adr/0003-use-mongo.md" <<'DOC'
+---
+status: accepted
+date: 2024-06-15
+deciders: Sara, Davit
+---
+# Use Mongo for orders
+
+## Decision Outcome
+
+Chosen option: Mongo, because orders are documents.
+DOC
+  printf '# Changelog\n\n## [Unreleased]\n\n## [1.4.0] - 2024-07-01\n\n## [1.3.0] - 2024-05-02\n' > "$PROJECT/CHANGELOG.md"
+  printf '{ "name": "shop", "version": "1.4.0" }\n' > "$PROJECT/package.json"
+  printf 'export function retry() {}\n' > "$PROJECT/src/billing/retry.ts"
+}
+
+# git_tag NAME: tag the current state (makes a commit first if the repo has none).
+git_tag() {
+  ( cd "$PROJECT" && git -c user.name=Tester -c user.email=tester@example.invalid add -A \
+    && git -c user.name=Tester -c user.email=tester@example.invalid commit -qm "release $1" --allow-empty \
+    && git tag "$1" )
+}

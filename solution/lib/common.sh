@@ -24,9 +24,13 @@ nsit_project_dir() {
 
 NSIT_PROJECT="$(nsit_project_dir)"
 NSIT_DIR="$NSIT_PROJECT/.claude/nsit"
-NSIT_RULES="$NSIT_DIR/rules"       # active rules, one file each (meant to be committed and shared)
-NSIT_ARCHIVE="$NSIT_DIR/archive"   # expired and superseded rules (never shown to Claude)
-NSIT_STATE="$NSIT_DIR/state"       # per-machine counters and failure fingerprints (git-ignored)
+NSIT_RULES="$NSIT_DIR/rules"       # decisions: active rules, one file each (meant to be committed and shared)
+NSIT_TERMS="$NSIT_DIR/terms"       # terminology and definitions, one term per file
+NSIT_LOGIC="$NSIT_DIR/logic"       # key logic: how a part of the code works, tied to its files
+NSIT_ARCHIVE="$NSIT_DIR/archive"   # expired and superseded entries (never shown to Claude)
+NSIT_STATE="$NSIT_DIR/state"       # per-machine counters, shown-once lists, failure fingerprints (git-ignored)
+NSIT_MAP="$NSIT_DIR/map.md"        # the project map, generated from all of the above by `nsit scan`
+NSIT_KINDS="rules terms logic archive"
 
 # A copy of rules/ and archive/ outside the project, in the plugin's own data folder, so a reset working
 # copy (git clean, fresh checkout) gets its rules back. Same redacted content as the project store.
@@ -34,27 +38,29 @@ NSIT_DATA_ROOT="${CLAUDE_PLUGIN_DATA:-${HOME:-/tmp}/.claude/plugins/data/never-s
 NSIT_BACKUP="$NSIT_DATA_ROOT/projects/$(printf '%s' "$NSIT_PROJECT" | tr -c 'A-Za-z0-9' '-')"
 
 nsit_init_store() {
-  mkdir -p "$NSIT_RULES" "$NSIT_ARCHIVE" "$NSIT_STATE" || return 1
+  mkdir -p "$NSIT_RULES" "$NSIT_TERMS" "$NSIT_LOGIC" "$NSIT_ARCHIVE" "$NSIT_STATE" || return 1
   [ -e "$NSIT_DIR/.gitignore" ] || printf '# never-say-it-twice: rules/ and archive/ are worth committing; state/ is per machine.\nstate/\n' > "$NSIT_DIR/.gitignore"
 }
 
 # Copy the project store to the backup (after every write).
 nsit_backup() {
-  mkdir -p "$NSIT_BACKUP/rules" "$NSIT_BACKUP/archive" 2>/dev/null || return 0
-  rm -f "$NSIT_BACKUP"/rules/*.md "$NSIT_BACKUP"/archive/*.md 2>/dev/null
-  cp "$NSIT_RULES"/*.md "$NSIT_BACKUP/rules/" 2>/dev/null
-  cp "$NSIT_ARCHIVE"/*.md "$NSIT_BACKUP/archive/" 2>/dev/null
+  local k
+  for k in $NSIT_KINDS; do
+    mkdir -p "$NSIT_BACKUP/$k" 2>/dev/null || return 0
+    rm -f "$NSIT_BACKUP/$k"/*.md 2>/dev/null
+    cp "$NSIT_DIR/$k"/*.md "$NSIT_BACKUP/$k/" 2>/dev/null
+  done
   return 0
 }
 
-# Bring the store back if the project lost it but the backup has it. Prints how many rules came back.
+# Bring the store back if the project lost it but the backup has it. Prints how many entries came back.
 nsit_restore() {
-  [ -d "$NSIT_RULES" ] && return 0
-  ls "$NSIT_BACKUP"/rules/*.md >/dev/null 2>&1 || return 0
+  [ -d "$NSIT_DIR" ] && return 0
+  ls "$NSIT_BACKUP"/*/*.md >/dev/null 2>&1 || return 0
   nsit_init_store || return 0
-  cp "$NSIT_BACKUP"/rules/*.md "$NSIT_RULES/" 2>/dev/null
-  cp "$NSIT_BACKUP"/archive/*.md "$NSIT_ARCHIVE/" 2>/dev/null
-  ls "$NSIT_RULES"/*.md 2>/dev/null | wc -l | tr -d ' '
+  local k
+  for k in $NSIT_KINDS; do cp "$NSIT_BACKUP/$k"/*.md "$NSIT_DIR/$k/" 2>/dev/null; done
+  ls "$NSIT_RULES"/*.md "$NSIT_TERMS"/*.md "$NSIT_LOGIC"/*.md 2>/dev/null | wc -l | tr -d ' '
 }
 
 # write_atomic FILE < content: never leaves a half-written rule if two sessions write at once.
@@ -126,6 +132,31 @@ emit_allow() {
 emit_deny() {
   printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"%s"}}\n' \
     "$(printf '%s' "$1" | json_escape)"
+}
+
+# rule_set FILE KEY VALUE: change (or add) one frontmatter value, atomically.
+rule_set() {
+  awk -v k="$2" -v v="$3" '
+    NR == 1 && $0 == "---" { fm = 1; print; next }
+    fm && $0 == "---" { if (!done) print k ": " v; fm = 0; print; next }
+    fm { i = index($0, ":"); if (i && substr($0, 1, i - 1) == k) { print k ": " v; done = 1; next } }
+    { print }
+  ' "$1" | write_atomic "$1"
+}
+
+nsit_today() { date -u +%Y-%m-%d; }
+
+# nsit_days_ago N: the UTC date N days ago (GNU and BSD date).
+nsit_days_ago() { date -u -d "$1 days ago" +%Y-%m-%d 2>/dev/null || date -u -v-"$1"d +%Y-%m-%d 2>/dev/null; }
+
+# Once per session: shown_once SESSION ID returns 0 the first time, 1 after (needs a store).
+shown_once() {
+  local f
+  [ -n "$1" ] && [ -d "$NSIT_STATE" ] || return 0
+  f="$NSIT_STATE/shown-$(printf '%s' "$1" | tr -c 'A-Za-z0-9_-' '_')"
+  if [ -e "$f" ] && grep -qxF "$2" "$f" 2>/dev/null; then return 1; fi
+  printf '%s\n' "$2" >> "$f" 2>/dev/null
+  return 0
 }
 
 # rule_get FILE KEY: one frontmatter value of a rule file.

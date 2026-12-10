@@ -22,6 +22,6 @@ timed 3 sh -c "printf '%s' '$(json_file Edit "$PROJECT/services/svc3/pkg1/file1.
 t "monolith: digest shows the global rule and counts the scoped ones"
 out="$(json_start | hook session-start)"
 contains "$out" "Services own their data"
-contains "$out" "50 more rule(s)"
+contains "$out" "50 more decision(s)"
 
 cleanup_project

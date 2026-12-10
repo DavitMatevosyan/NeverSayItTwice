@@ -22,6 +22,7 @@ To try it from a checkout: `./try-plugin ~/some-project`.
 | Job | How | Status |
 |---|---|---|
 | Remember what was agreed, and why | `UserPromptSubmit` spots decisions said in passing; the `remember` skill saves them with `nsit add` (rule, why, who, when); `SessionStart` brings back the project-wide ones. | started |
+| Learn the project (project map) | `SessionStart` runs `nsit scan`: it reads what the project already states (version, git tags, dated CHANGELOG, Glossary sections, ADRs) and keeps it as dated decisions and terms. The `map` skill has Claude keep key logic (how a part of the code works, tied to its files) and terms. Decisions can be tied to a release (`--release pre:2.0` / `post:2.0`) and retire or start on their own. Terms come back when a prompt uses them, key logic when its files are opened. | built |
 | Know when a rule stops applying | Each rule can carry `expires_when` (date, merged branch, tag, file exists/missing) and `anchors`; `SessionStart` archives expired rules and flags rules whose anchors left the code. | TODO |
 | Apply a rule only where it belongs | Rules are scoped `global`, `paths`, `task` or `moment`; `PreToolUse` and `UserPromptSubmit` show only the matching ones. | TODO |
 | Learn from what went wrong | `PostToolUseFailure` keeps a fingerprint of a failed command; when the right way is found it is kept with `nsit learn` and shown before the same mistake next time. | TODO |
@@ -34,10 +35,21 @@ All inside the project you use it in:
 
 | Path | What |
 |---|---|
-| `.claude/nsit/rules/<id>.md` | One active rule per file, with its receipt (who, when, why, scope, expiry, anchors, avoid). |
-| `.claude/nsit/archive/<id>.md` | Rules that expired or were replaced. Never shown to Claude. |
-| `.claude/nsit/state/` | Break counters and failure fingerprints. No raw command output. Git-ignored (per machine). |
-| `~/.claude/plugins/data/<plugin>/projects/<project>/` | Backup copy of `rules/` and `archive/`, used only to restore a reset working copy. Removed when the plugin is uninstalled. |
+| `.claude/nsit/rules/<id>.md` | One decision per file, with its receipt (who, when, why, dates, release, scope, expiry, anchors, avoid). |
+| `.claude/nsit/terms/<id>.md` | One term or definition per file, with its other names, source and dates. |
+| `.claude/nsit/logic/<id>.md` | One key-logic note per file: how a part of the code works, why, its files and dates. |
+| `.claude/nsit/archive/<id>.md` | Entries that expired, shipped past their release or were superseded. Never shown to Claude. |
+| `.claude/nsit/map.md` | The project map: release and release history, decisions, terms, key logic, what retired. Generated; rewritten only when it changes. |
+| `.claude/nsit/state/` | Shown-once lists per session, break counters and failure fingerprints. No raw command output. Git-ignored (per machine). |
+| `~/.claude/plugins/data/<plugin>/projects/<project>/` | Backup copy of `rules/`, `terms/`, `logic/` and `archive/`, used only to restore a reset working copy. Removed when the plugin is uninstalled. |
+
+Every entry has three dates: `dated` (when it was decided or stated; for an ADR its own date), `when` (when it
+was saved) and `verified` (when the plugin last saw its files still there, refreshed at most weekly).
+
+Nothing is written to a project until there is something to keep: an empty folder stays empty until the first
+saved entry, and a project with no glossary, ADRs or saved entries gets no `.claude/nsit/`. The scan reads only
+a fixed set of files (top-level and `docs/` markdown up to 60 files, ADR folders, CHANGELOG, manifests), never
+the whole tree, so it stays fast on a large monolith.
 | `CLAUDE.md` | Only when you accept an edit Claude proposes (replacing a line, not adding one). |
 
 **Secrets:** every value passes through `nsit redact` before it is written: known key and token shapes,
@@ -85,10 +97,12 @@ solution/
   bin/nsit                    the CLI that reads and writes rules (on Claude's PATH)
   skills/remember/SKILL.md    how to keep a decision well
   skills/tidy/SKILL.md        how to clean up instructions
+  skills/map/SKILL.md         how to keep key logic and terms in the project map
+  lib/scan.sh                 reads release, CHANGELOG, glossaries and ADRs (no writes)
 tests/
   run                         runs every tests/test_*.sh (or the ones named); no model calls, no network
   lib.sh                      fresh temp project per test: empty, plain (no git), git, monolith (3200 files)
-  test_*.sh                   one file per job
+  test_*.sh                   one file per job; test_map.sh covers the project map
 ```
 
 ## Development notes
