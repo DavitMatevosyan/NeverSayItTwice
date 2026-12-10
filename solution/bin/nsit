@@ -60,20 +60,24 @@ find_entry() {
   return 1
 }
 
-# write_entry FILE BODY KEY=VALUE...: one entry file, every value redacted and on one line.
+# write_entry FILE BODY KEY=VALUE...: one entry file, every value on one line and redacted in one pass.
+NL='
+'
 write_entry() {
-  local file="$1" body="$2" kv k v before=""
+  local file="$1" body="$2" kv k v doc raw
   shift 2
-  for kv in "$@"; do before="$before ${kv#*=}"; done
-  [ "$(clean "$before")" = "$(printf '%s' "$before" | tr '\r\n\t' '   ')" ] || \
-    echo "nsit: removed something that looked like a secret before saving" >&2
-  {
-    echo "---"
-    for kv in "$@"; do k="${kv%%=*}"; v="${kv#*=}"; echo "$k: $(clean "$v")"; done
-    echo "---"
-    echo
-    clean "$body"; echo
-  } | write_atomic "$file" || die "could not write $file"
+  doc="---$NL"
+  for kv in "$@"; do
+    k="${kv%%=*}"; v="${kv#*=}"
+    v="${v//$NL/ }"; v="${v//$'\r'/ }"; v="${v//$'\t'/ }"
+    doc="$doc$k: $v$NL"
+  done
+  body="${body//$'\r'/}"
+  doc="$doc---$NL$NL$body$NL"
+  raw="$doc"
+  doc="$(printf '%s' "$doc" | nsit_redact)"
+  [ "$doc" = "${raw%$NL}" ] || echo "nsit: removed something that looked like a secret before saving" >&2
+  printf '%s\n' "$doc" | write_atomic "$file" || die "could not write $file"
 }
 
 # --release pre|post[:VERSION] -> "pre:VERSION" or "pre:next"; release_base = current release when recorded.
@@ -118,8 +122,14 @@ cmd_add() {
   ! find_entry "$id" >/dev/null || die "'$id' already exists: update it with supersede instead of adding a duplicate"
   local base="" status="active"
   if [ -n "$release" ]; then
-    base="$(scan_release "$NSIT_PROJECT" | cut -f1)"
+    load_release; base="$REL_VER"
     case "$release" in post:*) status="waiting" ;; esac
+    # Already shipped? Then a "pre" decision makes no sense and a "post" one applies now.
+    case "$release" in
+      pre:next|post:next) ;;
+      pre:*) ! release_shipped "${release#pre:}" || die "release ${release#pre:} has already shipped, so a decision that applies until it ships would retire at once" ;;
+      post:*) ! release_shipped "${release#post:}" || status="active" ;;
+    esac
   fi
   write_entry "$NSIT_RULES/$id.md" "$rule
 
@@ -128,7 +138,6 @@ Why: $why" \
     "dated=${dated:-$(nsit_today)}" "verified=$(nsit_today)" "release=$release" "release_base=$base" \
     "scope=$scope" "paths=$paths" "task=$task" "moment=$moment" "avoid=$avoid" "expires_when=$expires" \
     "anchors=$anchors" "source=session" "status=$status"
-  [ "$status" = active ] || scan_release_bound >/dev/null 2>&1
   nsit_backup
   echo "nsit: saved decision $id (.claude/nsit/rules/$id.md)$( [ -z "$release" ] || echo ", release $release")"
 }
@@ -188,56 +197,48 @@ cmd_logic() {
   echo "nsit: saved key logic $id (.claude/nsit/logic/$id.md)"
 }
 
-# The one-line form of any entry.
-one_line() {
-  local f="$1" kind
-  kind="$(rule_get "$f" kind)"
-  case "$kind" in
-    term)  printf -- '- %s: %s (%s, %s) [%s]\n' "$(rule_get "$f" term)" "$(rule_get "$f" means)" \
-             "$(rule_get "$f" who)" "$(entry_date "$f")" "$(rule_get "$f" id)" ;;
-    logic) printf -- '- %s: %s (files: %s; %s) [%s]\n' "$(rule_get "$f" name)" "$(rule_get "$f" how)" \
-             "$(rule_get "$f" anchors)" "$(entry_date "$f")" "$(rule_get "$f" id)" ;;
-    *)     printf -- '- %s (why: %s; %s, %s%s) [%s]\n' "$(rule_get "$f" rule)" "$(rule_get "$f" why)" \
-             "$(rule_get "$f" who)" "$(entry_date "$f")" "$(release_note "$f")" "$(rule_get "$f" id)" ;;
-  esac
-}
+# --- reading the store: everything below works from one index pass (see nsit_index in common.sh) --------
 
-entry_date() { local d; d="$(rule_get "$1" dated)"; [ -n "$d" ] || d="$(rule_get "$1" when | cut -c1-10)"; printf '%s' "$d"; }
+read_rec() {  # read_rec RECORD: sets one variable per index field
+  IFS="$US" read -r r_dir r_file r_id r_kind r_status r_scope r_dated r_when r_verified r_who r_why r_rule \
+    r_term r_means r_aka r_name r_how r_anchors r_release r_release_base r_end_reason r_task r_origin <<EOF_REC
+$1
+EOF_REC
+  [ -n "$r_dated" ] || r_dated="${r_when%%T*}"
+}
 
 release_note() {
-  local r
-  r="$(rule_get "$1" release)"
-  case "$r" in
+  case "$r_release" in
     pre:next) printf '; until the next release' ;;
     post:next) printf '; from the next release' ;;
-    pre:*) printf '; until release %s' "${r#pre:}" ;;
-    post:*) printf '; from release %s' "${r#post:}" ;;
+    pre:*) printf '; until release %s' "${r_release#pre:}" ;;
+    post:*) printf '; from release %s' "${r_release#post:}" ;;
   esac
 }
 
-active_files() {  # every active entry file of one store folder
-  local f
-  for f in "$1"/*.md; do
-    [ -e "$f" ] || continue
-    [ "$(rule_get "$f" status)" = waiting ] && continue
-    printf '%s\n' "$f"
-  done
+# The one-line form of the entry in r_* (no extra processes).
+one_line() {
+  case "$r_kind" in
+    term)  printf -- '- %s: %s (%s, %s) [%s]\n' "$r_term" "$r_means" "$r_who" "$r_dated" "$r_id" ;;
+    logic) printf -- '- %s: %s (files: %s; %s) [%s]\n' "$r_name" "$r_how" "$r_anchors" "$r_dated" "$r_id" ;;
+    *)     printf -- '- %s (why: %s; %s, %s%s) [%s]\n' "$r_rule" "$r_why" "$r_who" "$r_dated" "$(release_note)" "$r_id" ;;
+  esac
 }
 
 cmd_list() {
-  local f k
-  for k in rules terms logic; do
-    for f in "$NSIT_DIR/$k"/*.md; do
-      [ -e "$f" ] || continue
-      printf '%s  %s\n' "$(rule_get "$f" kind | sed 's/^$/decision/')/$(rule_get "$f" status)" "$(one_line "$f")"
-    done
-  done
-  if [ "${1:-}" = "--all" ]; then
-    for f in "$NSIT_ARCHIVE"/*.md; do
-      [ -e "$f" ] || continue
-      printf 'archived(%s)  %s\n' "$(rule_get "$f" status)" "$(one_line "$f")"
-    done
-  fi
+  local rec
+  while IFS= read -r rec; do
+    [ -n "$rec" ] || continue
+    read_rec "$rec"
+    if [ "$r_dir" = archive ]; then
+      [ "${1:-}" = "--all" ] || continue
+      printf 'archived(%s)  %s' "$r_status" "$(one_line)"; echo
+    else
+      printf '%s/%s  %s' "$r_kind" "$r_status" "$(one_line)"; echo
+    fi
+  done <<EOF_IDX
+$(nsit_index)
+EOF_IDX
 }
 
 cmd_show() {
@@ -248,221 +249,223 @@ cmd_show() {
 }
 
 cmd_digest() {
-  local f global="" scoped=0 waiting=0 terms="" nterms=0 nlogic=0 rel
-  for f in "$NSIT_RULES"/*.md; do
-    [ -e "$f" ] || continue
-    if [ "$(rule_get "$f" status)" = waiting ]; then waiting=$((waiting + 1)); continue; fi
-    if [ "$(rule_get "$f" scope)" = "global" ]; then global="$global$(one_line "$f")
-"; else scoped=$((scoped + 1)); fi
-  done
-  for f in "$NSIT_TERMS"/*.md; do
-    [ -e "$f" ] || continue
-    nterms=$((nterms + 1))
-    [ "$nterms" -le 20 ] && terms="$terms${terms:+, }$(rule_get "$f" term)"
-  done
-  for f in "$NSIT_LOGIC"/*.md; do [ -e "$f" ] && nlogic=$((nlogic + 1)); done
-  [ -n "$global" ] || [ $((scoped + waiting + nterms + nlogic)) -gt 0 ] || return 0
+  local rec global="" scoped=0 waiting=0 proposed=0 terms="" nterms=0 nlogic=0 rel
+  while IFS= read -r rec; do
+    [ -n "$rec" ] || continue
+    read_rec "$rec"
+    [ "$r_dir" != archive ] || continue
+    case "$r_kind/$r_status" in
+      decision/waiting) waiting=$((waiting + 1)) ;;
+      decision/proposed) proposed=$((proposed + 1)) ;;
+      decision/active) if [ "$r_scope" = global ]; then global="$global$(one_line)$NL"; else scoped=$((scoped + 1)); fi ;;
+      term/active) nterms=$((nterms + 1)); [ "$nterms" -gt 20 ] || terms="$terms${terms:+, }$r_term" ;;
+      logic/active) nlogic=$((nlogic + 1)) ;;
+    esac
+  done <<EOF_IDX
+$(nsit_index)
+EOF_IDX
+  [ -n "$global" ] || [ $((scoped + waiting + proposed + nterms + nlogic)) -gt 0 ] || return 0
   echo "never-say-it-twice: what this project agreed and how it talks (store: .claude/nsit/, map: .claude/nsit/map.md)."
   [ -z "$global" ] || printf '%s' "$global"
   [ "$scoped" -eq 0 ] || echo "$scoped more decision(s) apply only to certain folders, tasks or commands; they appear when relevant."
   [ "$waiting" -eq 0 ] || echo "$waiting decision(s) start only after a release ships."
+  [ "$proposed" -eq 0 ] || echo "$proposed proposed decision(s) are not agreed yet; see the map."
   if [ "$nterms" -gt 0 ]; then
     echo "Project terms ($nterms): $terms$( [ "$nterms" -le 20 ] || echo ", ...") - definitions appear when a prompt uses them; \`nsit map\` lists all."
   fi
   [ "$nlogic" -eq 0 ] || echo "Key logic: $nlogic note(s), shown when you open the files they describe."
-  rel="$(scan_release "$NSIT_PROJECT")"
-  [ -z "$rel" ] || echo "Current release: $(printf '%s' "$rel" | cut -f1) (from $(printf '%s' "$rel" | cut -f2))."
+  rel="$(release_line)"
+  [ -z "$rel" ] || echo "Current release: $rel."
 }
 
 # --- scan ------------------------------------------------------------------------------------------
 
 # Retire "pre" decisions whose release shipped; start "post" decisions whose release shipped.
 scan_release_bound() {
-  local f r ver base cur shipped
-  cur="$(scan_release "$NSIT_PROJECT" | cut -f1)"
-  for f in "$NSIT_RULES"/*.md; do
-    [ -e "$f" ] || continue
-    r="$(rule_get "$f" release)"
-    [ -n "$r" ] || continue
-    ver="${r#*:}"; shipped=""
+  local rec ver shipped
+  load_release
+  while IFS= read -r rec; do
+    [ -n "$rec" ] || continue
+    read_rec "$rec"
+    [ "$r_dir" = rules ] && [ -n "$r_release" ] || continue
+    ver="${r_release#*:}"; shipped=""
     if [ "$ver" = next ]; then
-      base="$(rule_get "$f" release_base)"
-      [ -n "$base" ] && [ -n "$cur" ] && [ "$base" != "$cur" ] && shipped="$cur"
-    elif release_shipped "$NSIT_PROJECT" "$ver"; then
+      [ -n "$r_release_base" ] && [ -n "$REL_VER" ] && [ "$r_release_base" != "$REL_VER" ] && shipped="$r_release_base"
+    elif release_shipped "$ver"; then
       shipped="$ver"
     fi
     [ -n "$shipped" ] || continue
-    case "$r" in
+    case "$r_release" in
       pre:*)
-        rule_set "$f" status expired
-        rule_set "$f" ended "$(nsit_today)"
-        rule_set "$f" end_reason "release $shipped shipped"
-        echo "retired: $(rule_get "$f" rule) (it applied until release $shipped, which has shipped)"
-        mv -f "$f" "$NSIT_ARCHIVE/" ;;
+        rule_set "$r_file" status expired
+        rule_set "$r_file" ended "$(nsit_today)"
+        rule_set "$r_file" end_reason "release $shipped shipped"
+        echo "retired: $r_rule (it applied until release $shipped, which has shipped)"
+        mv -f "$r_file" "$NSIT_ARCHIVE/"; SCAN_CHANGED=1 ;;
       post:*)
-        [ "$(rule_get "$f" status)" = waiting ] || continue
-        rule_set "$f" status active
-        rule_set "$f" started "$(nsit_today)"
-        echo "now applies: $(rule_get "$f" rule) (release $shipped has shipped)" ;;
+        [ "$r_status" = waiting ] || continue
+        rule_set "$r_file" status active
+        rule_set "$r_file" started "$(nsit_today)"
+        echo "now applies: $r_rule (release $shipped has shipped)"; SCAN_CHANGED=1 ;;
     esac
-  done
+  done <<EOF_IDX
+$(nsit_index)
+EOF_IDX
 }
 
-# Import glossary entries the project's docs already state. Never overwrites an entry that exists.
-scan_import_terms() {
-  local file rel term means line id n=0
-  for file in $(scan_doc_files "$NSIT_PROJECT" | tr '\n' ' '); do
-    [ -f "$file" ] || continue
-    rel="${file#"$NSIT_PROJECT"/}"
-    while IFS="$(printf '\t')" read -r term means line; do
-      [ -n "$term" ] || continue
-      id="$(slug "term-$term")"
-      [ -n "$id" ] && ! find_entry "$id" >/dev/null || continue
-      nsit_init_store || return 0
-      write_entry "$NSIT_TERMS/$id.md" "$term: $means" \
-        "id=$id" "kind=term" "term=$term" "means=$means" "aka=" "why=" "who=written in $rel" \
-        "when=$(nsit_now)" "dated=$(file_date "$file")" "verified=$(nsit_today)" "anchors=$rel" \
-        "source=$rel:$line" "status=active"
-      n=$((n + 1))
-    done <<EOF_TERMS
-$(scan_glossary "$file")
-EOF_TERMS
-  done
-  [ "$n" -eq 0 ] || echo "learned $n term(s) from the project's glossary"
-}
-
-# Import decision records (ADRs). Superseded or rejected ones go straight to the archive; proposed are skipped.
-scan_import_adrs() {
-  local file rel title date status decision deciders id n=0 dest kw
-  for file in $(scan_adr_files "$NSIT_PROJECT" | tr '\n' ' '); do
-    [ -f "$file" ] || continue
-    rel="${file#"$NSIT_PROJECT"/}"
-    id="$(slug "adr-$(basename "$file" .md)")"
-    find_entry "$id" >/dev/null && continue
-    IFS="$(printf '\t')" read -r title date status decision deciders <<EOF_ADR
-$(scan_adr "$file")
+# Read the project's ADRs and glossaries and write them into the store (see write_generated in scan.sh).
+scan_import() {
+  local f gen out line rm_list="" n_terms=0 n_adr=0 n_upd=0 retired=""
+  set --
+  while IFS= read -r f; do [ -n "$f" ] && set -- "$@" "$f"; done <<EOF_ADR
+$(scan_adr_files "$NSIT_PROJECT")
 EOF_ADR
-    [ -n "$title" ] || continue
-    # The customary first ADR ("we will record decisions") says nothing about the project itself.
-    case "$(printf '%s' "$title" | tr '[:upper:]' '[:lower:]')" in record*architecture*decisions*) continue ;; esac
-    case "$status" in
-      proposed*|draft*|"in progress"*) continue ;;
-      superseded*|deprecated*|rejected*) dest="$NSIT_ARCHIVE"; status="$(printf '%s' "$status" | cut -d' ' -f1)" ;;
-      *) dest="$NSIT_RULES"; status=active ;;
+  gen="$(gen_adrs "$NSIT_PROJECT" "$@")"
+  set --
+  while IFS= read -r f; do [ -n "$f" ] && set -- "$@" "$f"; done <<EOF_DOC
+$(scan_doc_files "$NSIT_PROJECT")
+EOF_DOC
+  gen="$gen${gen:+$NL}$(gen_terms "$NSIT_PROJECT" "$@")"
+  [ -n "${gen//$NL/}" ] || return 0
+  nsit_init_store || return 0
+  out="$(printf '%s\n' "$gen" | nsit_redact | write_generated)"
+  [ -n "$out" ] || return 0
+  SCAN_CHANGED=1
+  while IFS= read -r line; do
+    case "$line" in
+      "rm "*) rm_list="$rm_list${rm_list:+$NL}${line#rm }" ;;
+      "new term "*) n_terms=$((n_terms + 1)) ;;
+      "new decision "*) n_adr=$((n_adr + 1)) ;;
+      "updated "*) n_upd=$((n_upd + 1)) ;;
+      "moved decision "*) retired="$retired${retired:+, }${line##* }" ;;
     esac
-    kw="$(printf '%s' "$title" | tr '[:upper:]' '[:lower:]' | tr -cs 'a-z0-9' '\n' | \
-          grep -vxE '.{0,3}|with|from|into|that|this|when|than|then|them|they|will|should|over|under|instead|using|use|adr|record|decision' | \
-          head -4 | paste -sd, -)"
-    nsit_init_store || return 0
-    write_entry "$dest/$id.md" "$title: $decision" \
-      "id=$id" "kind=decision" "rule=$title: $decision" "why=see $rel" "who=${deciders:-written in $rel}" \
-      "when=$(nsit_now)" "dated=${date:-$(file_date "$file")}" "verified=$(nsit_today)" "release=" "release_base=" \
-      "scope=task" "paths=" "task=$kw" "moment=" "avoid=" "expires_when=" "anchors=$rel" \
-      "source=$rel" "status=$status"
-    n=$((n + 1))
-  done
-  [ "$n" -eq 0 ] || echo "learned $n decision(s) from the project's decision records"
-}
-
-# The date a file was last changed: git's commit date if tracked, else its modification time.
-file_date() {
-  local d=""
-  if command -v git >/dev/null 2>&1 && [ -d "$NSIT_PROJECT/.git" ]; then
-    d="$(git -C "$NSIT_PROJECT" log -1 --format=%cs -- "$1" 2>/dev/null)"
+  done <<EOF_OUT
+$out
+EOF_OUT
+  if [ -n "$rm_list" ]; then
+    set --
+    while IFS= read -r f; do set -- "$@" "$f"; done <<EOF_RM
+$rm_list
+EOF_RM
+    rm -f "$@"
   fi
-  [ -n "$d" ] || d="$(date -u -r "$1" +%Y-%m-%d 2>/dev/null)"
-  [ -n "$d" ] || d="$(nsit_today)"
-  printf '%s' "$d"
+  [ "$n_terms" -eq 0 ] || echo "learned $n_terms term(s) from the project's glossary"
+  [ "$n_adr" -eq 0 ] || echo "learned $n_adr decision(s) from the project's decision records (ADRs)"
+  [ "$n_upd" -eq 0 ] || echo "updated $n_upd entr$( [ "$n_upd" = 1 ] && echo y || echo ies) whose source changed"
+  [ -z "$retired" ] || echo "moved to the archive, their ADR is no longer in force: $retired"
 }
 
 # Anchors still there? Refresh `verified` (at most weekly, to keep git diffs quiet) or report what's missing.
 scan_verify() {
-  local f a missing week anchors
+  local rec a missing week anchors
   week="$(nsit_days_ago 7)"
-  for f in "$NSIT_RULES"/*.md "$NSIT_TERMS"/*.md "$NSIT_LOGIC"/*.md; do
-    [ -e "$f" ] || continue
-    anchors="$(rule_get "$f" anchors)"
-    [ -n "$anchors" ] || continue
+  while IFS= read -r rec; do
+    [ -n "$rec" ] || continue
+    read_rec "$rec"
+    [ "$r_dir" != archive ] && [ -n "$r_anchors" ] || continue
     missing=""
-    for a in $(printf '%s' "$anchors" | tr ',' ' '); do
+    anchors="${r_anchors//,/ }"
+    for a in $anchors; do
       case "$a" in *'*'*|*'?'*) continue ;; */*|*.*) ;; *) continue ;; esac
       [ -e "$NSIT_PROJECT/$a" ] || missing="$missing${missing:+, }$a"
     done
     if [ -n "$missing" ]; then
-      echo "may be stale: $(one_line "$f" | cut -c3- | cut -c1-160) (missing: $missing)"
-    elif [ -n "$week" ] && [ "$(rule_get "$f" verified)" \< "$week" ]; then
-      rule_set "$f" verified "$(nsit_today)"
+      echo "may be stale: $(one_line | cut -c3- | cut -c1-160) (missing: $missing)"
+    elif [ -n "$week" ] && [[ "$r_verified" < "$week" ]]; then
+      rule_set "$r_file" verified "$(nsit_today)"; SCAN_CHANGED=1
     fi
-  done
+  done <<EOF_IDX
+$(nsit_index)
+EOF_IDX
 }
 
 # Build .claude/nsit/map.md from the store. Rewritten only when its content changes.
 build_map() {
   [ -d "$NSIT_DIR" ] || return 0
-  local f rel tmp
+  local rec tmp dec="" prop="" terms="" logic="" retired="" rel
   tmp="$NSIT_STATE/map.md.new"
   mkdir -p "$NSIT_STATE" 2>/dev/null || return 0
+  while IFS= read -r rec; do
+    [ -n "$rec" ] || continue
+    read_rec "$rec"
+    if [ "$r_dir" = archive ]; then
+      retired="$retired$(one_line) ($r_status${r_end_reason:+: $r_end_reason})$NL"; continue
+    fi
+    case "$r_kind" in
+      term) terms="$terms$(one_line)$NL" ;;
+      logic) logic="$logic$(one_line)$NL" ;;
+      *) if [ "$r_status" = proposed ]; then prop="$prop$r_dated$US$(one_line)$NL"
+         else dec="$dec$r_dated$US- [$r_status] $(one_line | cut -c3-)$NL"; fi ;;
+    esac
+  done <<EOF_IDX
+$(nsit_index)
+EOF_IDX
+  load_release
+  rel="$(release_line)"
   {
     echo "# Project map"
     echo
     echo "Generated by never-say-it-twice from .claude/nsit/ (edit entries with \`nsit\`, not this file)."
     echo
-    rel="$(scan_release "$NSIT_PROJECT")"
     echo "## Release"
     echo
-    if [ -n "$rel" ]; then echo "Current: $(printf '%s' "$rel" | cut -f1) (from $(printf '%s' "$rel" | cut -f2))"; else echo "Current: unknown"; fi
-    scan_changelog "$NSIT_PROJECT" | head -10 | awk -F'\t' '{ print "- " $1 (length($2) ? " (" $2 ")" : "") }'
+    echo "Current: ${rel:-unknown}"
+    printf '%s' "$REL_HISTORY" | awk -F'\t' 'NF && n++ < 10 { print "- " $1 (length($2) ? " (" $2 ")" : "") }'
     echo
-    echo "## Decisions"
+    echo "## Decisions (newest first)"
     echo
-    ls "$NSIT_RULES"/*.md >/dev/null 2>&1 || echo "None yet. Kept with \`nsit add\` (the remember skill)."
-    for f in "$NSIT_RULES"/*.md; do [ -e "$f" ] && printf '%s  %s\n' "$(entry_date "$f")" "$(one_line "$f" | sed "s/^- /- [$(rule_get "$f" status)] /")"; done | sort -r | cut -d' ' -f3-
+    if [ -n "$dec" ]; then printf '%s' "$dec" | sort -r | cut -d"$US" -f2-; else echo "None yet. Kept with \`nsit add\` (the remember skill), or read from ADRs."; fi
+    if [ -n "$prop" ]; then
+      echo
+      echo "## Proposed, not agreed yet"
+      echo
+      printf '%s' "$prop" | sort -r | cut -d"$US" -f2-
+    fi
     echo
     echo "## Terms"
     echo
-    ls "$NSIT_TERMS"/*.md >/dev/null 2>&1 || echo "None yet. Kept with \`nsit term\` (the map skill), or read from a Glossary section."
-    for f in "$NSIT_TERMS"/*.md; do [ -e "$f" ] && one_line "$f"; done | sort -f
+    if [ -n "$terms" ]; then printf '%s' "$terms" | sort -f; else echo "None yet. Kept with \`nsit term\` (the map skill), or read from a Glossary section."; fi
     echo
     echo "## Key logic"
     echo
-    ls "$NSIT_LOGIC"/*.md >/dev/null 2>&1 || echo "None yet. Kept with \`nsit logic\` (the map skill)."
-    for f in "$NSIT_LOGIC"/*.md; do [ -e "$f" ] && one_line "$f"; done | sort -f
+    if [ -n "$logic" ]; then printf '%s' "$logic" | sort -f; else echo "None yet. Kept with \`nsit logic\` (the map skill)."; fi
     echo
     echo "## Retired"
     echo
-    ls "$NSIT_ARCHIVE"/*.md >/dev/null 2>&1 || echo "None."
-    for f in "$NSIT_ARCHIVE"/*.md; do
-      [ -e "$f" ] && printf '%s (%s%s)\n' "$(one_line "$f")" "$(rule_get "$f" status)" \
-        "$(r="$(rule_get "$f" end_reason)"; [ -z "$r" ] || printf ': %s' "$r")"
-    done
-    true
+    if [ -n "$retired" ]; then printf '%s' "$retired"; else echo "None."; fi
   } > "$tmp" 2>/dev/null || { rm -f "$tmp"; return 0; }
   if [ -e "$NSIT_MAP" ] && cmp -s "$tmp" "$NSIT_MAP"; then rm -f "$tmp"; else mv -f "$tmp" "$NSIT_MAP"; fi
 }
 
-# Does the project have code worth explaining (any non-markdown file near the top)?
+# Does the project have code worth explaining? (A source file near the top; bash globs, no processes.)
 has_code() {
-  find "$NSIT_PROJECT" -maxdepth 3 -type f ! -name '*.md' ! -name '.*' 2>/dev/null | grep -vE "$SCAN_SKIP" | head -1 | grep -q .
+  local f
+  for f in "$NSIT_PROJECT"/* "$NSIT_PROJECT"/*/* "$NSIT_PROJECT"/*/*/*; do
+    case "$f" in *.md|*/node_modules/*|*/.claude/*) continue ;; esac
+    [ -f "$f" ] && return 0
+  done
+  return 1
 }
 
 cmd_scan() {
-  local quiet="" out
+  local quiet="" out logic_hint=""
   [ "${1:-}" = "--quiet" ] && quiet=1
+  SCAN_CHANGED=""
+  # Half-written files from a session that was stopped mid-write.
+  [ -d "$NSIT_DIR" ] && find "$NSIT_DIR" -name '*.tmp.*' -mmin +1 -exec rm -f {} + 2>/dev/null
   out="$(
-    scan_import_terms
-    scan_import_adrs
-    [ -d "$NSIT_RULES" ] && scan_release_bound
-    [ -d "$NSIT_DIR" ] && scan_verify
+    scan_import
+    if [ -d "$NSIT_DIR" ]; then scan_release_bound; scan_verify; fi
   )"
   [ -d "$NSIT_DIR" ] || return 0   # nothing found and nothing saved: write nothing
   build_map
   nsit_backup
-  if [ -z "$(ls "$NSIT_LOGIC"/*.md 2>/dev/null)" ] && has_code; then
-    out="$out${out:+
-}no key logic recorded yet: when you work out how a part of this code works, keep it with the map skill (nsit logic)."
+  if ! ls "$NSIT_LOGIC"/*.md >/dev/null 2>&1 && has_code; then
+    logic_hint="no key logic recorded yet: when you work out how a part of this code works, keep it with the map skill (nsit logic)."
+    out="$out${out:+$NL}$logic_hint"
   fi
-  [ -n "$quiet" ] || [ -z "$out" ] || printf '%s\n' "$out"
-  [ -z "$quiet" ] || [ -z "$out" ] || printf '%s\n' "$out" | sed 's/^/never-say-it-twice: /'
+  [ -n "$out" ] || return 0
+  if [ -n "$quiet" ]; then printf '%s\n' "$out" | sed 's/^/never-say-it-twice: /'; else printf '%s\n' "$out"; fi
 }
 
 cmd_map() {
@@ -470,6 +473,9 @@ cmd_map() {
   build_map
   cat "$NSIT_MAP"
 }
+
+# Session start in one process: scan, then the digest.
+cmd_start() { cmd_scan --quiet; [ -d "$NSIT_DIR" ] && cmd_digest; return 0; }
 
 cmd_todo() { echo "nsit $1: not built yet" >&2; exit 0; }
 
@@ -479,6 +485,7 @@ case "${1:-}" in
   logic) shift; cmd_logic "$@" ;;
   scan) shift; cmd_scan "$@" ;;
   map) cmd_map ;;
+  start) cmd_start ;;
   list) shift; cmd_list "$@" ;;
   show) shift; cmd_show "$@" ;;
   digest) cmd_digest ;;
