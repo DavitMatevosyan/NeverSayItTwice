@@ -34,6 +34,13 @@ Choose the narrowest scope that fits:
 | `task` | only for a kind of task | `--task 'release,deploy,migration'` |
 | `moment` | only before a certain command or edit | `--moment 'Bash(git push*)'` |
 
+Add `--release` when the decision is tied to a release: `pre` (applies until the next release ships),
+`pre:2.0` (until 2.0 ships), `post` / `post:2.0` (applies only once it has shipped). The plugin reads the
+release from git tags, the CHANGELOG or the package version, and retires or starts the decision on its own.
+Add `--dated YYYY-MM-DD` when the decision was made on another day than today.
+
+Terms and definitions, and how a part of the code works, go in the project map: see the map skill.
+
 Add `--expires-when` when the rule has an end: `date:2026-12-10`, `merged:feature/redesign`, `tag:v2.0`,
 `file-exists:<path>`, `file-missing:<path>`.
 

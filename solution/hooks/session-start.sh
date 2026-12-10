@@ -13,9 +13,13 @@ fi
 
 # Working copy reset since last time? Bring the rules back from the plugin's backup.
 restored="$(nsit_restore)"
-[ -z "$restored" ] || echo "never-say-it-twice: restored $restored rule(s) from the plugin backup; .claude/nsit/ was missing."
+[ -z "$restored" ] || echo "never-say-it-twice: restored $restored saved entries from the plugin backup; .claude/nsit/ was missing."
 
-[ -d "$NSIT_RULES" ] || exit 0
+# Read what the project already states (release, glossary, decision records), retire or start decisions tied
+# to a release, check anchors, rebuild .claude/nsit/map.md. Writes nothing if there is nothing to keep.
+nsit scan --quiet
+
+[ -d "$NSIT_DIR" ] || exit 0
 
 # TODO(job 2): nsit check -> move rules whose expires_when is met to the archive (date, merged branch,
 #              tag, file exists/missing; git conditions are "unknown" outside a git repo, never an error), and list rules whose anchors no longer exist in the code.
