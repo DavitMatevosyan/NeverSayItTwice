@@ -85,10 +85,14 @@ solution/
   bin/nsit                    the CLI that reads and writes rules (on Claude's PATH)
   skills/remember/SKILL.md    how to keep a decision well
   skills/tidy/SKILL.md        how to clean up instructions
+tests/
+  run                         runs every tests/test_*.sh (or the ones named); no model calls, no network
+  lib.sh                      fresh temp project per test: empty, plain (no git), git, monolith (3200 files)
+  test_*.sh                   one file per job
 ```
 
 ## Development notes
 
 - Build in WSL or Linux; `.gitattributes` keeps LF line endings.
 - `solution/bin/nsit` must be committed as executable: `git add --chmod=+x solution/bin/nsit`.
-- Run `./check` before hand-in.
+- Run `tests/run` after every change, and `./check` before hand-in.

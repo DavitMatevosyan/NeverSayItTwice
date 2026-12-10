@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# tests/run: run every tests/test_*.sh (or the ones named) and report. No model calls, no network.
+#   tests/run                    all tests
+#   tests/run test_store.sh      only these files
+set -u
+cd "$(dirname "$0")" || exit 1
+files="$*"
+[ -n "$files" ] || files="$(ls test_*.sh)"
+total=0; failed=0; bad_files=""
+for f in $files; do
+  out="$(bash -c '. ./lib.sh; . "./$1"; echo "__RESULT__ $T_COUNT $T_FAILS"' _ "$f" 2>&1)"
+  res="$(printf '%s\n' "$out" | grep '^__RESULT__' | tail -1)"
+  printf '%s\n' "$out" | grep -v '^__RESULT__'
+  if [ -z "$res" ]; then echo "  ERROR $f stopped before the end"; failed=$((failed + 1)); bad_files="$bad_files $f"; continue; fi
+  set -- $res
+  total=$((total + $2)); failed=$((failed + $3))
+  if [ "$3" -eq 0 ]; then echo "ok    $f ($2 checks)"; else echo "FAIL  $f ($3 of $2 checks failed)"; bad_files="$bad_files $f"; fi
+done
+echo
+if [ "$failed" -eq 0 ]; then echo "All $total checks passed."; exit 0; fi
+echo "$failed of $total checks failed in:$bad_files"
+exit 1
