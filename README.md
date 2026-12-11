@@ -26,7 +26,7 @@ To try it from a checkout: `./try-plugin ~/some-project`.
 | Know when a rule stops applying | Each rule can carry `expires_when` (date, merged branch, tag, file exists/missing) and `anchors`; `SessionStart` archives expired rules and flags rules whose anchors left the code. | TODO |
 | Apply a rule only where it belongs | Rules are scoped `global`, `paths`, `task` or `moment`; `PreToolUse` and `UserPromptSubmit` show only the matching ones. | TODO |
 | Learn from what went wrong | `PostToolUseFailure` keeps a fingerprint of a failed command; when the right way is found it is kept with `nsit learn` and shown before the same mistake next time. | TODO |
-| Keep the instructions clean | One writer (`nsit`) refuses duplicates and supersedes rules on the same subject; the `tidy` skill edits CLAUDE.md lines in place. | partly |
+| Keep the instructions clean | One writer (`nsit`) refuses duplicates; `nsit supersede OLD --rule ...` or `--by NEW` retires a decision into the archive with what replaced it, when and why. ADRs marked "Superseded by", or named in a newer ADR's "Supersedes"/"Replaces", are retired the same way; "partly superseded by" is shown next to the decision. The `tidy` skill edits CLAUDE.md lines in place. | partly |
 | Stop a rule being broken again | Rules with an `avoid` pattern are counted in `PreToolUse`: a reminder first, then a block with the rule, who and why. | TODO |
 
 ## What it writes, and where
@@ -112,3 +112,4 @@ tests/
 - Build in WSL or Linux; `.gitattributes` keeps LF line endings.
 - `solution/bin/nsit` must be committed as executable: `git add --chmod=+x solution/bin/nsit`.
 - Run `tests/run` after every change, and `./check` before hand-in.
+- Bump `version` in `solution/.claude-plugin/plugin.json` with every change to `solution/`, or `/plugin update` keeps the old cached copy.

@@ -8,7 +8,8 @@ description: Review the project's instructions (CLAUDE.md and never-say-it-twice
 1. Read `CLAUDE.md` and run `nsit list`.
 2. For each problem, propose one edit:
    - **Duplicate:** keep the clearest line, remove the rest.
-   - **Contradiction:** keep the newer decision (check `when`), replace the old line; don't add a third.
+   - **Contradiction:** keep the newer decision (check `dated`), replace the old line; don't add a third.
+     For two nsit entries: `nsit supersede OLD_ID --by NEW_ID --why "..."`.
    - **Stale:** a path, script or name that no longer exists in the code. Update or remove it.
    - **Too long:** move folder-specific lines into rules scoped with `--scope paths`.
 3. Edit the existing line in place. Never append a line that contradicts one already there.

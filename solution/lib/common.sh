@@ -160,8 +160,8 @@ shown_once() {
 # nsit_index: one record per stored entry, all read in a single awk run (fast with hundreds of entries).
 # Fields, separated by \037:
 #   dir file id kind status scope dated when verified who why rule term means aka name how anchors
-#   release release_base end_reason task origin
-NSIT_INDEX_FIELDS="dir file id kind status scope dated when verified who why rule term means aka name how anchors release release_base end_reason task origin"
+#   release release_base end_reason task origin replaced_by partly_superseded_by ended_by
+NSIT_INDEX_FIELDS="dir file id kind status scope dated when verified who why rule term means aka name how anchors release release_base end_reason task origin replaced_by partly_superseded_by ended_by"
 nsit_index() {
   local f
   set --

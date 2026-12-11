@@ -180,9 +180,38 @@ gen_adrs() {
       if (!match(l, /^[A-Za-z][A-Za-z ]*:/)) { fkey = ""; return }
       fkey = tolower(trim(substr(l, 1, RLENGTH - 1))); fval = trim(substr(l, RLENGTH + 1))
     }
-    function reset() { title = date = status = deciders = decision = sec = ""; fm = 0 }
+    function reset() { title = date = status = deciders = decision = context = conseq = sec = supersedes = ""; fm = 0 }
     { sub(/\r$/, "") }   # Windows line endings
-    function emit(   rel, base, id, t, w, dest, st, n, i, kw, words, k) {
+    # ADR numbers named after "supersedes" / "replaces" in a status value, or all numbers in a
+    # "Supersedes:" / "Replaces:" field. Prose elsewhere ("this replaces the old flow") is ignored.
+    function sup_refs(s, whole,   l, p) {
+      l = tolower(s)
+      if (!whole) {
+        if (l ~ /(to|will|would) (supersede|replace)/) return
+        if (!match(l, /(^|[^a-z])(supersedes|replaces)[^a-z]/)) return
+        l = substr(l, RSTART + RLENGTH)
+        p = match(l, /[;.]( |$)/); if (p) l = substr(l, 1, p - 1)
+      }
+      gsub(/[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]/, " ", l)   # dates are not ADR numbers
+      if (whole) { while (match(l, /[0-9]+/)) { supersedes = supersedes " " adrnum(substr(l, RSTART, RLENGTH)); l = substr(l, RSTART + RLENGTH) } }
+      else { while (match(l, /adr[- ]?[0-9]+/)) { supersedes = supersedes " " adrnum(substr(l, RSTART, RLENGTH)); l = substr(l, RSTART + RLENGTH) } }
+    }
+    function short(s,   c, p) {   # at most ~300 characters, cut after a whole sentence when possible
+      if (length(s) <= 300) return s
+      c = substr(s, 1, 300); p = 0
+      while (match(substr(c, p + 1), /[.!?][ \t]/)) p += RSTART + 1
+      if (p > 80) return trim(substr(c, 1, p))
+      sub(/[ \t][^ \t]*$/, "", c); return c "..."
+    }
+    function adrnum(s) { if (match(s, /[0-9]+/)) return substr(s, RSTART, RLENGTH) + 0; return -1 }
+    function adrref(s,   r) {   # first "ADR-0030" / "ADR 30" / "0030-x.md" in s -> "ADR-0030"
+      if (match(s, /[Aa][Dd][Rr][- ]?[0-9]+/)) { r = substr(s, RSTART, RLENGTH); return sprintf("ADR-%04d", adrnum(r)) }
+      if (match(s, /[0-9][0-9][0-9][0-9]?-[a-z0-9-]+\.md/)) return sprintf("ADR-%04d", adrnum(substr(s, RSTART, RLENGTH)))
+      return ""
+    }
+    # Collect one ADR; everything is printed in END, so a later ADR saying "Supersedes ADR-0004" can still
+    # retire ADR-0004.
+    function emit(   rel, base, id, t, w, dest, st, n, i, kw, words, k, ls, rest) {
       if (file == "" || title == "") return
       rel = file; if (index(rel, root) == 1) rel = substr(rel, length(root) + 1)
       base = file; sub(/.*\//, "", base); sub(/\.md$/, "", base)
@@ -190,45 +219,56 @@ gen_adrs() {
       t = title; gsub(/\*\*|`/, "", t)
       sub(/^ADR[- ]?[0-9]+[ \t]*[:.)-]?[ \t]*/, "", t); sub(/^[0-9]+[.:)]?[ \t]+/, "", t); t = trim(t)
       if (tolower(t) ~ /^record(ing)? (the )?architecture decisions/) return
-      st = tolower(status); gsub(/[^a-z ]/, " ", st); st = trim(st)
+      ls = tolower(status)
+      st = ls; gsub(/[^a-z ]/, " ", st); st = trim(st)
       w = st; sub(/ .*/, "", w)
+      N++; REPL[N] = ""; PART[N] = ""
       if (w ~ /^(superseded|deprecated|rejected|deferred|withdrawn|replaced|obsolete|retired|abandoned)$/) { dest = "archive"; st = w }
       else if (w ~ /^(proposed|draft|open|pending|discussion)$/ || st ~ /^in (progress|review)/) { dest = "rules"; st = "proposed" }
       else { dest = "rules"; st = "active" }
+      if (match(ls, /(superseded|replaced) by[^a-z0-9]*[^;.]*/) && ls !~ /(partly|partially|in part) (superseded|replaced)/ && ls !~ /to be (superseded|replaced)/) {
+        rest = substr(status, RSTART, RLENGTH); REPL[N] = adrref(rest)
+        if (dest != "archive") { dest = "archive"; st = "superseded" }
+      }
+      if (match(ls, /(partly|partially|in part) (superseded|replaced) by[^;.]*/)) PART[N] = adrref(substr(status, RSTART, RLENGTH))
       if (date == "") date = datein(status)
       d = decision; gsub(/\*\*|__/, "", d); d = trim(d)
       if (d == "") d = t
-      if (length(d) > 300) { d = substr(d, 1, 297); sub(/[ \t][^ \t]*$/, "", d); d = d "..." }
+      d = short(d)
       n = split(tolower(t), words, /[^a-z0-9]+/); kw = ""; k = 0
       for (i = 1; i <= n && k < 4; i++) {
         if (length(words[i]) < 4 || words[i] ~ /^(with|from|into|that|this|when|than|then|them|they|will|should|over|under|instead|using|only|every|their|there|adr)$/) continue
         kw = kw (k ? "," : "") words[i]; k++
       }
-      print "@@@ " dest "/" id ".md"
-      print "---"
-      print "id: " id
-      print "kind: decision"
-      print "rule: " one(t) ": " one(d)
-      print "why: see " rel
-      print "who: " (deciders != "" ? one(deciders) : "written in " rel)
-      print "when: @KEEP@"
-      print "dated: " (date != "" ? date : "@KEEP@")
-      print "verified: @KEEP@"
-      print "release: "
-      print "release_base: "
-      print "scope: task"
-      print "paths: "
-      print "task: " kw
-      print "moment: "
-      print "avoid: "
-      print "expires_when: "
-      print "anchors: " rel
-      print "source: " rel
-      print "origin: scan"
-      print "status: " st
-      print "---"
-      print ""
-      print one(t) ": " one(d)
+      # Why: the ADR own reasoning - its Context (the forces behind the decision), else its Consequences.
+      why = (context != "") ? context : conseq
+      gsub(/\*\*|__/, "", why); why = trim(why)
+      why = (why != "") ? short(why) " (" rel ")" : "see " rel
+      ID[N] = id; DEST[N] = dest; ST[N] = st; NUM[N] = adrnum(base); SUPS[N] = supersedes
+      HEAD[N] = "---\nid: " id "\nkind: decision\nrule: " one(t) ": " one(d) "\nwhy: " one(why) \
+        "\nwho: " (deciders != "" ? one(deciders) : "written in " rel) "\nwhen: @KEEP@\ndated: " (date != "" ? date : "@KEEP@") \
+        "\nverified: @KEEP@\nrelease: \nrelease_base: \nscope: task\npaths: \ntask: " kw "\nmoment: \navoid: \nexpires_when: " \
+        "\nanchors: " rel "\nsource: " rel "\norigin: scan"
+      TAIL[N] = "---\n\n" one(t) ": " one(d)
+    }
+    function finish(   i, j, m, nn, a) {
+      # Forward links: an agreed ADR that says it supersedes or replaces another retires that one.
+      for (i = 1; i <= N; i++) {
+        if (ST[i] != "active" || SUPS[i] == "") continue
+        nn = split(SUPS[i], a, " ")
+        for (j = 1; j <= nn; j++) for (m = 1; m <= N; m++) {
+          if (m == i || NUM[m] != a[j] + 0 || DEST[m] == "archive") continue
+          DEST[m] = "archive"; ST[m] = "superseded"; REPL[m] = sprintf("ADR-%04d", NUM[i])
+        }
+      }
+      for (i = 1; i <= N; i++) {
+        print "@@@ " DEST[i] "/" ID[i] ".md"
+        print HEAD[i]
+        print "replaced_by: " REPL[i]
+        print "partly_superseded_by: " PART[i]
+        print "status: " ST[i]
+        print TAIL[i]
+      }
     }
     FNR == 1 { emit(); reset(); file = FILENAME; if ($0 == "---") { fm = 1; next } }
     fm && $0 == "---" { fm = 0; next }
@@ -238,6 +278,8 @@ gen_adrs() {
       if (fkey == "status" && status == "") status = fval
       if (fkey == "deciders" && deciders == "") deciders = fval
       if (fkey == "title" && title == "") title = fval
+      if (fkey == "supersedes" || fkey == "replaces") sup_refs(fval, 1)
+      if (fkey == "status") sup_refs(fval, 0)
       next
     }
     /^```/ { code = !code; next }
@@ -247,21 +289,26 @@ gen_adrs() {
       h = tolower($0); sec = ""
       if (h ~ /status/) sec = "status"
       else if (h ~ /decision/ && h !~ /drivers|deciders/) sec = (decision == "" ? "decision" : "")
+      else if (h ~ /context|problem|background|motivation/) sec = (context == "" ? "context" : "")
+      else if (h ~ /consequence/) sec = (conseq == "" ? "conseq" : "")
       else if (h ~ /deciders/) sec = "deciders"
       next
     }
     {
       field($0)
       if (fkey == "date" && date == "") { date = datein(fval); next }
-      if (fkey == "status" && status == "") { status = fval; next }
+      if (fkey == "status" && status == "") { status = fval; sup_refs(fval, 0); next }
+      if (fkey == "supersedes" || fkey == "replaces") { sup_refs(fval, 1); next }
       if (fkey == "deciders" && deciders == "") { deciders = fval; next }
       t = trim($0)
       if (t == "") next
-      if (sec == "status" && status == "") status = t
+      if (sec == "status" && status == "") { status = t; sup_refs(t, 0) }
       else if (sec == "deciders" && deciders == "") deciders = t
       else if (sec == "decision" && length(decision) < 300) { sub(/^[-*+][ \t]+/, "", t); decision = trim(decision " " t) }
+      else if (sec == "context" && length(context) < 400) { sub(/^[-*+][ \t]+/, "", t); context = trim(context " " t) }
+      else if (sec == "conseq" && length(conseq) < 400) { sub(/^[-*+][ \t]+/, "", t); conseq = trim(conseq " " t) }
     }
-    END { emit() }' "$@"
+    END { emit(); finish() }' "$@"
 }
 
 # gen_terms ROOT FILES...: every entry under a Glossary / Terminology / Definitions / Terms / Vocabulary
@@ -334,7 +381,7 @@ gen_terms() {
 
 # write_generated < stream: write the importers' entries into the store, in one awk run.
 #   - An entry the person made (its `source` is not the same file) is never overwritten.
-#   - A term the person archived is not brought back.
+#   - A term the person archived, or an entry the person superseded with `nsit supersede`, is not brought back.
 #   - An ADR entry follows its ADR: changed text is updated, a superseded ADR moves to the archive.
 #   - A file is written only when its content changes, so git diffs stay quiet.
 # Prints one line per change: "new|updated|moved <kind> <status> <id> <old path or ->" and "rm <path>".
@@ -359,8 +406,13 @@ write_generated() {
       split("rules terms logic archive", ds, " ")
       for (i = 1; i <= 4; i++) { c = readf(dir "/" ds[i] "/" id ".md"); if (c != "\001") { old = ds[i]; oldc = c; break } }
       if (old != "") {
-        if (srcfile(val(oldc, "source")) != srcfile(val(body, "source"))) return
+        # Ours to rewrite if the scan made it: same source file, or marked origin: scan, or written by the first
+        # version of the scan (why "see <file>" / who "written in <file>"), whose source may hold a wrongly
+        # redacted path. That is how old, garbled maps heal.
+        if (srcfile(val(oldc, "source")) != srcfile(val(body, "source")) && val(oldc, "origin") != "scan" \
+            && val(oldc, "why") !~ /^see / && val(oldc, "who") !~ /^written in /) return
         if (kind == "term" && old == "archive") return
+        if (old == "archive" && val(oldc, "ended_by") != "") return   # the person retired it with nsit supersede
       }
       n = split(body, a, "\n"); out = ""
       for (i = 1; i < n; i++) {

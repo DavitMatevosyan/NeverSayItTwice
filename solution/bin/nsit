@@ -36,7 +36,12 @@ nsit: the project map (decisions, terms, key logic) with who, when and why
   nsit digest                  short summary for session start
   nsit redact                  stdin -> stdout with secrets removed
 
-  Not built yet: check (expiry and staleness), supersede, learn, tidy.
+  nsit supersede OLD --by NEW_ID [--why TEXT]
+  nsit supersede OLD --rule TEXT --why TEXT [add options]
+                               retire OLD in favour of another entry or a new decision (kept in the archive
+                               with replaced_by, the date and the reason)
+
+  Not built yet: check (expiry and staleness), learn, tidy.
 
 COND for --expires-when: date:YYYY-MM-DD | merged:<branch> | tag:<name> | file-exists:<path> | file-missing:<path>
 USAGE
@@ -197,11 +202,47 @@ cmd_logic() {
   echo "nsit: saved key logic $id (.claude/nsit/logic/$id.md)"
 }
 
+# nsit supersede OLD --by NEW_ID [--why TEXT]
+# nsit supersede OLD --rule TEXT --why TEXT [any nsit add option]
+# Retires OLD: archived with status superseded, replaced_by, the date and the reason. With --rule, the new
+# decision is saved first (same options as nsit add). An ADR entry retired this way stays retired even if
+# the ADR file still says Agreed (then also update the ADR's status line).
+cmd_supersede() {
+  local old="${1:-}" by="" why="" f out
+  [ -n "$old" ] && [ "${old#--}" = "$old" ] || die "supersede needs the id of the entry to replace first: nsit supersede OLD_ID --by NEW_ID"
+  shift
+  f="$(find_entry "$old")" || die "no entry '$old' (see nsit list)"
+  case "$f" in "$NSIT_ARCHIVE"/*) die "'$old' is already retired" ;; esac
+  if [ "${1:-}" = "--by" ]; then
+    [ -n "${2:-}" ] || die "--by needs the id of the entry that replaces it"
+    by="$2"; shift 2
+    [ "${1:-}" != "--why" ] || { why="${2:-}"; shift 2; }
+    [ $# -eq 0 ] || die "with --by, only --why may follow"
+    find_entry "$by" >/dev/null || die "no entry '$by' to supersede with"
+  else
+    out="$(bash "$NSIT_LIB/../bin/nsit" add "$@")" || exit 1
+    echo "$out"
+    by="$(printf '%s\n' "$out" | sed -n 's/^nsit: saved decision \([^ ]*\).*/\1/p' | head -1)"
+    [ -n "$by" ] || die "could not save the new decision"
+    while [ $# -gt 0 ]; do [ "$1" = "--why" ] && why="${2:-}"; shift; done
+  fi
+  rule_set "$f" status superseded
+  rule_set "$f" replaced_by "$by"
+  rule_set "$f" ended "$(nsit_today)"
+  rule_set "$f" ended_by "nsit supersede"
+  [ -z "$why" ] || rule_set "$f" end_reason "$(clean "$why")"
+  mv -f "$f" "$NSIT_ARCHIVE/" || die "could not move $old to the archive"
+  build_map
+  nsit_backup
+  echo "nsit: $old is superseded by $by (moved to .claude/nsit/archive/$old.md)"
+}
+
 # --- reading the store: everything below works from one index pass (see nsit_index in common.sh) --------
 
 read_rec() {  # read_rec RECORD: sets one variable per index field
   IFS="$US" read -r r_dir r_file r_id r_kind r_status r_scope r_dated r_when r_verified r_who r_why r_rule \
-    r_term r_means r_aka r_name r_how r_anchors r_release r_release_base r_end_reason r_task r_origin <<EOF_REC
+    r_term r_means r_aka r_name r_how r_anchors r_release r_release_base r_end_reason r_task r_origin \
+    r_replaced_by r_partly r_ended_by <<EOF_REC
 $1
 EOF_REC
   [ -n "$r_dated" ] || r_dated="${r_when%%T*}"
@@ -220,8 +261,9 @@ release_note() {
 one_line() {
   case "$r_kind" in
     term)  printf -- '- %s: %s (%s, %s) [%s]\n' "$r_term" "$r_means" "$r_who" "$r_dated" "$r_id" ;;
-    logic) printf -- '- %s: %s (files: %s; %s) [%s]\n' "$r_name" "$r_how" "$r_anchors" "$r_dated" "$r_id" ;;
-    *)     printf -- '- %s (why: %s; %s, %s%s) [%s]\n' "$r_rule" "$r_why" "$r_who" "$r_dated" "$(release_note)" "$r_id" ;;
+    logic) printf -- '- %s: %s%s (files: %s; %s) [%s]\n' "$r_name" "$r_how" "${r_why:+ Why: $r_why}" "$r_anchors" "$r_dated" "$r_id" ;;
+    *)     printf -- '- %s (why: %s; %s, %s%s%s) [%s]\n' "$r_rule" "$r_why" "$r_who" "$r_dated" "$(release_note)" \
+             "${r_partly:+; partly superseded by $r_partly}" "$r_id" ;;
   esac
 }
 
@@ -391,13 +433,18 @@ build_map() {
     [ -n "$rec" ] || continue
     read_rec "$rec"
     if [ "$r_dir" = archive ]; then
-      retired="$retired$(one_line) ($r_status${r_end_reason:+: $r_end_reason})$NL"; continue
+      if [ -n "$r_replaced_by" ]; then
+        retired="$retired$(one_line) ($r_status by $r_replaced_by${r_end_reason:+: $r_end_reason})$NL"
+      else
+        retired="$retired$(one_line) ($r_status${r_end_reason:+: $r_end_reason})$NL"
+      fi
+      continue
     fi
     case "$r_kind" in
       term) terms="$terms$(one_line)$NL" ;;
       logic) logic="$logic$(one_line)$NL" ;;
-      *) if [ "$r_status" = proposed ]; then prop="$prop$r_dated$US$(one_line)$NL"
-         else dec="$dec$r_dated$US- [$r_status] $(one_line | cut -c3-)$NL"; fi ;;
+      *) if [ "$r_status" = proposed ]; then prop="$prop$r_dated $r_id$US$(one_line)$NL"
+         else dec="$dec$r_dated $r_id$US- [$r_status] $(one_line | cut -c3-)$NL"; fi ;;
     esac
   done <<EOF_IDX
 $(nsit_index)
@@ -470,9 +517,11 @@ cmd_scan() {
   if [ -n "$quiet" ]; then printf '%s\n' "$out" | sed 's/^/never-say-it-twice: /'; else printf '%s\n' "$out"; fi
 }
 
+# The map, freshly scanned: what the scan finds or changes is printed first, then the map.
 cmd_map() {
+  cmd_scan
   [ -d "$NSIT_DIR" ] || { echo "No project map yet: nothing saved and nothing found to learn from."; return 0; }
-  build_map
+  echo
   cat "$NSIT_MAP"
 }
 
@@ -488,11 +537,12 @@ case "${1:-}" in
   scan) shift; cmd_scan "$@" ;;
   map) cmd_map ;;
   start) cmd_start ;;
+  supersede) shift; cmd_supersede "$@" ;;
   list) shift; cmd_list "$@" ;;
   show) shift; cmd_show "$@" ;;
   digest) cmd_digest ;;
   redact) nsit_redact ;;
-  check|supersede|learn|tidy) cmd_todo "$1" ;;  # TODO(jobs 2, 4, 5)
+  check|learn|tidy) cmd_todo "$1" ;;  # TODO(jobs 2, 4, 5)
   -h|--help|help|"") usage ;;
   *) usage >&2; exit 2 ;;
 esac
