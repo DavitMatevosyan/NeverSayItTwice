@@ -28,8 +28,10 @@ nsit: the project map (decisions, terms, key logic) with who, when and why
                                a term or definition in the project's own language
   nsit logic NAME --how TEXT --anchors 'path,..' [--why TEXT] [--who NAME] [--dated DATE]
                                key logic: how a part of the code works and why it is that way
-  nsit scan [--quiet]          read the project (release, CHANGELOG, glossaries, ADRs), retire or start
-                               release-bound decisions, check anchors, rebuild .claude/nsit/map.md
+  nsit scan [--quiet]          read the project (release, CHANGELOG, glossaries, ADRs), retire rules whose
+                               end condition is met, retire or start release-bound decisions, check
+                               anchors, rebuild .claude/nsit/map.md
+  nsit check                   the same, said plainly: what retired, what may be stale
   nsit map                     print the project map
   nsit list [--all]            active entries (--all: archive too)
   nsit show ID                 one entry with its receipt
@@ -41,9 +43,11 @@ nsit: the project map (decisions, terms, key logic) with who, when and why
                                retire OLD in favour of another entry or a new decision (kept in the archive
                                with replaced_by, the date and the reason)
 
-  Not built yet: check (expiry and staleness), learn, tidy.
+  Not built yet: learn, tidy.
 
 COND for --expires-when: date:YYYY-MM-DD | merged:<branch> | tag:<name> | file-exists:<path> | file-missing:<path>
+  The rule retires on that date, once the branch is merged into the checked-out branch, once the tag
+  exists, once the file exists or once it is gone. Outside git, merged: and tag: can't be told: the rule stays.
 USAGE
 }
 
@@ -57,6 +61,14 @@ slug() {
 }
 
 valid_date() { printf '%s' "$1" | grep -qE '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'; }
+
+valid_expiry() {
+  case "$1" in
+    date:*) valid_date "${1#date:}" ;;
+    merged:?*|tag:?*|file-exists:?*|file-missing:?*) ;;
+    *) return 1 ;;
+  esac
+}
 
 # Is an id already used anywhere (active or archived, any kind)?
 find_entry() {
@@ -113,6 +125,7 @@ cmd_add() {
   [ -n "$why" ] || die "add needs --why $common_opts_help"
   case "$scope" in global|paths|task|moment) ;; *) die "--scope must be global, paths, task or moment" ;; esac
   [ -z "$dated" ] || valid_date "$dated" || die "--dated must be YYYY-MM-DD"
+  [ -z "$expires" ] || valid_expiry "$expires" || die "--expires-when must be date:YYYY-MM-DD, merged:<branch>, tag:<name>, file-exists:<path> or file-missing:<path>"
   release="$(parse_release "$release")" || exit 1
   [ -n "$who" ] || who="$(git config user.name 2>/dev/null || true)"
   [ -n "$who" ] || who="the person in the session"
@@ -240,7 +253,7 @@ cmd_supersede() {
 read_rec() {  # read_rec RECORD: sets one variable per index field
   IFS="$US" read -r r_dir r_file r_id r_kind r_status r_scope r_dated r_when r_verified r_who r_why r_rule \
     r_term r_means r_aka r_name r_how r_anchors r_release r_release_base r_end_reason r_task r_origin \
-    r_replaced_by r_partly r_ended_by <<EOF_REC
+    r_replaced_by r_partly r_ended_by r_expires <<EOF_REC
 $1
 EOF_REC
   [ -n "$r_dated" ] || r_dated="${r_when%%T*}"
@@ -319,6 +332,81 @@ EOF_IDX
 }
 
 # --- scan ------------------------------------------------------------------------------------------
+
+# --- end conditions (expires_when) --------------------------------------------------------------------
+# Each check answers yes (met), no, or unknown (outside git, or git can't tell): only "yes" retires a rule.
+# git runs only for rules that name a branch or a tag, and the list of merge commits is read once.
+
+GIT_IN="" GIT_MERGES="" GIT_MERGES_READ=""
+in_git() {
+  [ -n "$GIT_IN" ] || { git -C "$NSIT_PROJECT" rev-parse --verify -q HEAD >/dev/null 2>&1 && GIT_IN=yes || GIT_IN=no; }
+  [ "$GIT_IN" = yes ]
+}
+
+# merged_into_head BRANCH WHEN: has BRANCH been merged into the checked-out branch since the rule was made (WHEN)?
+merged_into_head() {
+  local b="$1" since="$2" ref tip cur
+  in_git || return 2
+  # A merge commit that names the branch: "Merge branch 'x'", "Merge pull request #12 from owner/x",
+  # "Merge remote-tracking branch 'origin/x'". Works after the branch was deleted.
+  if [ -z "$GIT_MERGES_READ" ]; then
+    GIT_MERGES="$(TZ=UTC git -C "$NSIT_PROJECT" log --merges --date=format-local:%Y-%m-%dT%H:%M:%SZ --format='%cd %s' HEAD 2>/dev/null)"
+    GIT_MERGES_READ=1
+  fi
+  # Only merges made since the rule: a branch merged before, again and again (develop), doesn't count.
+  if [ -n "$GIT_MERGES" ] && printf '%s\n' "$GIT_MERGES" | awk -v b="$b" -v since="$since" '
+      { if ($1 < since) next; m = substr($0, length($1) + 2) }
+      index(m, "Merge branch \047" b "\047") == 1 || index(m, "Merge remote-tracking branch \047origin/" b "\047") == 1 { f = 1 }
+      m ~ /^Merge pull request #[0-9]+ from / { s = m; sub(/^Merge pull request #[0-9]+ from /, "", s); sub(/ .*/, "", s)
+        if (s == b || substr(s, length(s) - length(b)) == "/" b) f = 1 }
+      END { exit !f }'; then
+    return 0
+  fi
+  # Otherwise the branch itself: merged when its tip is in HEAD's history (a fast-forward too) and has work
+  # newer than the rule (a branch just started from main is "in" main too, but nothing was merged yet).
+  cur="$(git -C "$NSIT_PROJECT" symbolic-ref -q --short HEAD 2>/dev/null)"
+  [ "$cur" != "$b" ] || return 1
+  for ref in "refs/heads/$b" "refs/remotes/origin/$b"; do
+    tip="$(git -C "$NSIT_PROJECT" rev-parse -q --verify "$ref^{commit}" 2>/dev/null)" || continue
+    git -C "$NSIT_PROJECT" merge-base --is-ancestor "$tip" HEAD 2>/dev/null || return 1
+    [ -z "$since" ] && return 0
+    [[ "$(TZ=UTC git -C "$NSIT_PROJECT" log -1 --date=format-local:%Y-%m-%dT%H:%M:%SZ --format=%cd "$tip" 2>/dev/null)" > "$since" ]] && return 0
+    return 1
+  done
+  return 2  # no such branch and no merge naming it: maybe not made yet, or squash-merged and deleted
+}
+
+# expiry_met COND WHEN: prints the reason and returns 0 when COND is met.
+expiry_met() {
+  local c="$1" v="${1#*:}" p
+  case "$c" in
+    date:*) valid_date "$v" && ! [[ "$(nsit_today)" < "$v" ]] && echo "its end date $v has come" ;;
+    merged:*) merged_into_head "$v" "$2" && echo "branch $v was merged" ;;
+    tag:*) in_git && git -C "$NSIT_PROJECT" rev-parse -q --verify "refs/tags/$v" >/dev/null 2>&1 && echo "tag $v exists" ;;
+    file-exists:*) p="$v"; [ "${p#/}" != "$p" ] || p="$NSIT_PROJECT/$p"; [ -e "$p" ] && echo "$v now exists" ;;
+    file-missing:*) p="$v"; [ "${p#/}" != "$p" ] || p="$NSIT_PROJECT/$p"; [ ! -e "$p" ] && echo "$v is gone" ;;
+    *) return 1 ;;
+  esac
+}
+
+# Retire active rules whose expires_when is met: to the archive, status expired, with the date and the reason.
+scan_expiry() {
+  local rec why
+  while IFS= read -r rec; do
+    [ -n "$rec" ] || continue
+    read_rec "$rec"
+    [ "$r_dir" != archive ] && [ -n "$r_expires" ] || continue
+    why="$(expiry_met "$r_expires" "$r_when")" || continue
+    [ -n "$why" ] || continue
+    rule_set "$r_file" status expired
+    rule_set "$r_file" ended "$(nsit_today)"
+    rule_set "$r_file" end_reason "$why ($r_expires)"
+    mv -f "$r_file" "$NSIT_ARCHIVE/"; SCAN_CHANGED=1
+    echo "retired: $r_rule ($why)"
+  done <<EOF_IDX
+$(nsit_index)
+EOF_IDX
+}
 
 # Retire "pre" decisions whose release shipped; start "post" decisions whose release shipped.
 scan_release_bound() {
@@ -502,7 +590,7 @@ cmd_scan() {
   [ -d "$NSIT_DIR" ] && find "$NSIT_DIR" \( -name '*.tmp.*' -o -name 'map.md.new*' \) -mmin +1 -exec rm -f {} + 2>/dev/null
   out="$(
     scan_import
-    if [ -d "$NSIT_DIR" ]; then scan_release_bound; scan_verify; fi
+    if [ -d "$NSIT_DIR" ]; then scan_expiry; scan_release_bound; scan_verify; fi
   )"
   [ -d "$NSIT_DIR" ] || return 0   # nothing found and nothing saved: write nothing
   build_map
@@ -526,6 +614,14 @@ cmd_map() {
 # Session start in one process: scan, then the digest.
 cmd_start() { cmd_scan --quiet; [ -d "$NSIT_DIR" ] && cmd_digest; return 0; }
 
+# What retired and what may be stale, now (the session start does the same, quietly).
+cmd_check() {
+  local out
+  out="$(cmd_scan)"
+  [ -z "$out" ] || printf '%s\n' "$out"
+  case "$out" in *"retired: "*|*"may be stale: "*) ;; *) echo "nsit: nothing to retire, nothing stale." ;; esac
+}
+
 cmd_todo() { echo "nsit $1: not built yet" >&2; exit 0; }
 
 case "${1:-}" in
@@ -540,7 +636,8 @@ case "${1:-}" in
   show) shift; cmd_show "$@" ;;
   digest) cmd_digest ;;
   redact) nsit_redact ;;
-  check|learn|tidy) cmd_todo "$1" ;;  # TODO(jobs 2, 4, 5)
+  check) cmd_check ;;
+  learn|tidy) cmd_todo "$1" ;;  # TODO(jobs 4, 5)
   -h|--help|help|"") usage ;;
   *) usage >&2; exit 2 ;;
 esac

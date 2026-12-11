@@ -15,11 +15,9 @@ fi
 restored="$(nsit_restore)"
 [ -z "$restored" ] || echo "never-say-it-twice: restored $restored saved entries from the plugin backup; .claude/nsit/ was missing."
 
-# In one process: read what the project already states (release, glossary, decision records), retire or
-# start decisions tied to a release, check anchors, rebuild .claude/nsit/map.md, then print the digest.
-# Writes nothing if there is nothing to keep.
-# TODO(job 2): nsit check -> move rules whose expires_when is met to the archive (date, merged branch,
-#              tag, file exists/missing; git conditions are "unknown" outside a git repo, never an error).
+# In one process: read what the project already states (release, glossary, decision records), retire rules
+# whose end condition (expires_when) is met, retire or start decisions tied to a release, check anchors,
+# rebuild .claude/nsit/map.md, then print the digest. Writes nothing if there is nothing to keep.
 # TODO(job 2): scan CLAUDE.md for backticked paths, scripts and commands that no longer exist.
 # TODO(job 5): warn when CLAUDE.md is over budget or has near-duplicate lines.
 nsit start
