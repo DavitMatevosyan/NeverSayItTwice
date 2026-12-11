@@ -318,23 +318,54 @@ nsit_redact_patterns() {
     -e 's/([A-Za-z0-9_]*(SECRET|TOKEN|PASSWORD|PASSWD|API_?KEY|PRIVATE_?KEY|secret|token|password|api_?key)[A-Za-z0-9_]*[ \t]*:[ \t]*)[^ \t]*[0-9][^ \t]*/\1[redacted]/g'
 }
 
-# Values from the project's .env files (examples excluded) that may be secrets: every value of a secret-like
-# name (PASSWORD, SECRET, TOKEN, KEY, AUTH, CONNECTION, URL, ...), and every value of any name that is not a
-# plain word (digits, symbols, or 24+ characters). Only a plain word under an ordinary name, such as
-# POSTGRES_DB=shop, APP_NAME=shop or ASPNETCORE_ENVIRONMENT=Development, is kept: hiding it would hide every
-# mention of the project's own name, and break file paths. Path fields (anchors, source) are file paths in the repo, never secrets,
-# and are left alone so staleness checks still find the files.
-nsit_redact_env_values() {
+# Then, in one awk pass:
+# 1. Values from the project's .env files (.env, .env.local, .env.production, ... at the top and in folders up
+#    to two levels down, e.g. backend/.env; examples excluded) that may be secrets: every value of a
+#    secret-like name (PASSWORD, SECRET, TOKEN, KEY, AUTH, CONNECTION, URL, ...), and every value of any name
+#    that is not a plain word (digits, symbols, or 24+ characters). A plain word under an ordinary name, such as
+#    POSTGRES_DB=shop or ASPNETCORE_ENVIRONMENT=Development, is kept: hiding it would hide every mention of the
+#    project's own name. In path fields (anchors, source), and as a folder or file name inside a path, plain
+#    words are kept even under a secret-like name (a dev password that is the project's name would otherwise
+#    break every path).
+# 2. Long random-looking tokens of no known shape: 32+ characters with 2+ digits that change between
+#    lower case, upper case and digits as often as random text does, or long hex. CamelCase names and
+#    kebab-case file names change far less often and are kept.
+nsit_redact_values() {
   local root f files=""
   root="$(nsit_project_dir)"
-  for f in "$root"/.env "$root"/.env.*; do
+  for f in "$root"/.env "$root"/.env.* "$root"/*/.env "$root"/*/.env.* "$root"/*/*/.env "$root"/*/*/.env.*; do
     [ -f "$f" ] || continue
-    case "$f" in *.example|*.sample|*.template) continue ;; esac
+    case "$f" in *.example|*.sample|*.template|*.dist|*/node_modules/*) continue ;; esac
     files="$files${files:+
 }$f"
   done
-  if [ -z "$files" ]; then cat; return; fi
   awk -v files="$files" '
+    function random_like(t,   n, i, c, k, prev, tr, d) {
+      n = length(t); if (n < 32) return 0
+      if (t ~ /^[0-9a-f]+$/ || t ~ /^[0-9A-F]+$/) return (t ~ /[0-9]/ && t ~ /[a-fA-F]/)
+      tr = 0; d = 0; prev = 0
+      for (i = 1; i <= n; i++) {
+        c = substr(t, i, 1)
+        k = (c ~ /[a-z]/) ? 1 : (c ~ /[A-Z]/) ? 2 : (c ~ /[0-9]/) ? 3 : 0
+        if (k == 3) d++
+        if (k) { if (prev && k != prev) tr++; prev = k }
+      }
+      return d >= 2 && tr >= 0.45 * n
+    }
+    # Replace random-looking tokens in s. Base64 with + or = is judged whole; otherwise each part between
+    # slashes is judged alone, so long paths survive.
+    function scrub(s,   out, t, parts, np, i, r) {
+      out = ""
+      while (match(s, /[A-Za-z0-9_+\/=-]+/)) {
+        t = substr(s, RSTART, RLENGTH); out = out substr(s, 1, RSTART - 1); s = substr(s, RSTART + RLENGTH)
+        if (length(t) >= 32) {
+          if (t ~ /[+=]/) { if (random_like(t)) t = "[redacted]" }
+          else { np = split(t, parts, "/"); r = ""; for (i = 1; i <= np; i++) r = r (i > 1 ? "/" : "") (random_like(parts[i]) ? "[redacted]" : parts[i]); t = r }
+        }
+        out = out t
+      }
+      return out s
+    }
     BEGIN {
       n = split(files, f, "\n")
       for (i = 1; i <= n; i++) {
@@ -347,21 +378,71 @@ nsit_redact_env_values() {
           if (length(v) < 6) continue
           secret_name = (toupper(k) ~ /PASS|PWD|SECRET|TOKEN|KEY|CREDENTIAL|AUTH|PRIVATE|SALT|CERT|DSN|CONN|URL|COOKIE|SESSION|SIGN|WEBHOOK/)
           plain_word = (v ~ /^[A-Za-z][A-Za-z._-]*$/ && length(v) < 24)
-          if (secret_name || !plain_word) vals[++m] = v
+          if (secret_name || !plain_word) { vals[++m] = v; plain[m] = plain_word }
         }
         close(f[i])
       }
     }
-    /^(anchors|source): / { print; next }
     {
+      pathline = ($0 ~ /^(anchors|source): /)
       for (j = 1; j <= m; j++) {
+        if (pathline && plain[j]) continue
         out = ""; rest = $0
-        while ((p = index(rest, vals[j])) > 0) { out = out substr(rest, 1, p - 1) "[redacted]"; rest = substr(rest, p + length(vals[j])) }
+        while ((p = index(rest, vals[j])) > 0) {
+          before = (length(out) + p > 1) ? substr(out substr(rest, 1, p - 1), length(out) + p - 1, 1) : ""
+          after = substr(rest, p + length(vals[j]), 1)
+          # A plain word that is a folder or file name in a path (map lines show anchors too) stays.
+          keep = plain[j] && (before == "/" || after == "/")
+          out = out substr(rest, 1, p - 1) (keep ? vals[j] : "[redacted]"); rest = substr(rest, p + length(vals[j]))
+        }
         $0 = out rest
       }
-      print
+      print scrub($0)
     }'
 }
 
-# TODO(secrets): also drop long high-entropy tokens that match no known shape.
-nsit_redact() { nsit_redact_patterns | nsit_redact_env_values; }
+nsit_redact() { nsit_redact_patterns | nsit_redact_values; }
+
+# Scrub the store and its backup with today's redaction (a value added to .env after an entry was written,
+# or a shape learned since): one redaction pass over all files, and only the files that change are rewritten.
+nsit_scrub_store() {
+  local f list="" changed old new n=0
+  set --
+  for f in "$NSIT_RULES"/*.md "$NSIT_TERMS"/*.md "$NSIT_LOGIC"/*.md "$NSIT_ARCHIVE"/*.md "$NSIT_MAP"; do
+    [ -f "$f" ] && { set -- "$@" "$f"; list="$list$f$NL"; }
+  done
+  [ $# -gt 0 ] || return 0
+  # Files are marked by number, not path: a path holding the secret would be redacted too. An id that held
+  # it (made from the rule's text) becomes "...-redacted", and the file is renamed to match.
+  changed="$(awk 'FNR == 1 { print "\036" ++n } { print }' "$@" | nsit_redact | awk -v list="$list" '
+    BEGIN { nf = split(list, F, "\n") }
+    /^\036[0-9]+$/ { cur = substr($0, 2) + 0; next }
+    { body[cur] = body[cur] $0 "\n" }
+    END {
+      for (i = 1; i <= nf; i++) {
+        if (F[i] == "" || !(i in body)) continue
+        old = ""
+        while ((getline line < F[i]) > 0) old = old line "\n"
+        close(F[i])
+        if (old == body[i]) continue
+        b = body[i]; target = F[i]
+        nl = split(b, L, "\n"); b = ""
+        for (j = 1; j < nl; j++) {
+          if (L[j] ~ /^(id|replaced_by|partly_superseded_by): / && index(L[j], "[redacted]")) gsub(/\[redacted\]/, "redacted", L[j])
+          if (L[j] ~ /^id: / && F[i] ~ /\.md$/ && F[i] !~ /\/map\.md$/) { d = F[i]; sub(/\/[^\/]*$/, "", d); target = d "/" substr(L[j], 5) ".md" }
+          b = b L[j] "\n"
+        }
+        tmp = F[i] ".scrub.tmp"; printf "%s", b > tmp; close(tmp)
+        print F[i] "\037" target
+      }
+    }')"
+  [ -n "$changed" ] || return 0
+  while IFS="$US" read -r old new; do
+    [ -n "$old" ] || continue
+    mv -f "$old.scrub.tmp" "$new" && { [ "$new" = "$old" ] || rm -f "$old"; }
+    n=$((n + 1))
+  done <<EOF_CH
+$changed
+EOF_CH
+  echo "$n"
+}
