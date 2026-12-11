@@ -10,8 +10,11 @@ is merged", "don't edit files in src/gen, they're generated". Skip one-off instr
 
 ## Before you save
 
-1. Run `nsit list`. If a rule on the same subject exists, update it instead of adding a new one
-   (contradicting lines are worse than none).
+1. Run `nsit list`. If a decision on the same subject exists, don't add a second one: replace it with
+   `nsit supersede OLD_ID --rule "..." --why "..."` (contradicting lines are worse than none). The old one
+   is kept in the archive with what replaced it, when and why. If another entry already says it, use
+   `nsit supersede OLD_ID --by NEW_ID --why "..."`. For an ADR entry, also offer to update the ADR's status
+   line ("Superseded by ADR-00NN"), since the ADR is where the project keeps it.
 2. You need the **why**. If the person didn't say it, ask once in a short question.
 3. Never put a secret value (key, token, password, a value from `.env`) in a rule. Describe it instead:
    "the API key lives in `.env` as `PAYMENTS_KEY`".

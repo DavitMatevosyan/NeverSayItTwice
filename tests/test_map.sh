@@ -16,7 +16,7 @@ nsit add --rule 'Freeze the public API' --why 'clients pin it' --release pre:2.0
 nsit scan >/dev/null
 map="$(cat "$PROJECT/$M")"
 contains "$map" "Tenant: one paying customer organisation (Davit, $(date -u +%Y-%m-%d))"
-contains "$map" "Invoice rounding: round per line, then sum (files: src/billing; $(date -u +%Y-%m-%d))"
+contains "$map" "Invoice rounding: round per line, then sum Why: matches the tax office (files: src/billing; $(date -u +%Y-%m-%d))"
 contains "$map" "Freeze the public API (why: clients pin it"
 contains "$map" "until release 2.0"
 contains "$map" "Current: unknown"

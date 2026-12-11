@@ -2,6 +2,9 @@
 
 A hackathon entry: a Claude Code plugin, built in `solution/`. `./try-plugin <folder>` tries it on another project; `./check` checks the repo before hand-in.
 
+- Every PR that changes `solution/` bumps `version` in `solution/.claude-plugin/plugin.json`: `/plugin update` keeps the cached copy while the version stays the same.
+- Run `tests/run` after every change. Test fixtures are made up: never copy a real project's files into this repo.
+
 <work-log>
 <!-- DO NOT EDIT -->
 Keep a work log in `.worklog/` as you go. It is part of the hand-in.

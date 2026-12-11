@@ -25,7 +25,8 @@ contains "$f" "rule: Topic 1 — a dash, code and bold in the title: The service
 contains "$f" "dated: 2026-10-02"
 contains "$f" "who: Ann, Claude"
 contains "$f" "status: active"
-lacks "$f" "must not end up"
+lacks "$(printf '%s\n' "$f" | grep '^rule:')" "must not end up"
+contains "$f" "why: Why topic 1 needed deciding. This paragraph must not end up in the decision. (docs/adr/0001-topic-number-1.md)"
 contains "$(nsit show adr-0002-topic-number-2)" "status: active"
 contains "$(nsit show adr-0003-topic-number-3)" "status: active"
 contains "$(nsit show adr-0004-topic-number-4)" "status: deferred"
@@ -180,4 +181,55 @@ errs="$( (nsit map >/dev/null & nsit map >/dev/null & nsit scan >/dev/null & nsi
 is_empty "$errs"
 exists "$PROJECT/.claude/nsit/map.md"
 is_empty "$(ls "$PROJECT"/.claude/nsit/state/ | grep 'map.md.new')"
+cleanup_project
+
+t "an entry made by the first version of the scan, with a wrongly redacted path, is healed"
+new_project plain
+mkdir -p "$PROJECT/docs/adr" "$PROJECT/.claude/nsit/rules"
+printf '# ADR-0016: shopapp tracks itself\n\n- **Status:** Superseded by ADR-0020\n- **Date:** 2026-10-06\n\n## Context\n\nWe need one place for our own work. A second sentence.\n\n## Decision\n\nThe project tracks itself.\n' > "$PROJECT/docs/adr/0016-shopapp-tracks-itself.md"
+cat > "$PROJECT/.claude/nsit/rules/adr-0016-shopapp-tracks-itself.md" <<'DOC'
+---
+id: adr-0016-shopapp-tracks-itself
+kind: decision
+rule: shopapp tracks itself:
+why: see docs/adr/0016-[redacted]-tracks-itself.md
+who: written in docs/adr/0016-[redacted]-tracks-itself.md
+when: 2026-12-10T14:17:43Z
+dated: The project tracks itself.
+anchors: docs/adr/0016-[redacted]-tracks-itself.md
+source: docs/adr/0016-[redacted]-tracks-itself.md
+status: active
+---
+DOC
+out="$(nsit map)"
+lacks "$out" "may be stale"
+lacks "$out" "[redacted]"
+missing "$PROJECT/.claude/nsit/rules/adr-0016-shopapp-tracks-itself.md"
+f="$(nsit show adr-0016-shopapp-tracks-itself)"
+contains "$f" "status: superseded"
+contains "$f" "source: docs/adr/0016-shopapp-tracks-itself.md"
+contains "$f" "why: We need one place for our own work. A second sentence. (docs/adr/0016-shopapp-tracks-itself.md)"
+contains "$f" "dated: 2026-10-06"
+contains "$f" "when: 2026-12-10T14:17:43Z"
+cleanup_project
+
+t "newest first means newest first: by date, then by ADR number"
+new_project plain
+mkdir -p "$PROJECT/docs/adr"
+for n in 0008 0022 0018 0033 0002; do
+  d=2026-10-06; [ "$n" = 0033 ] && d=2026-11-30; [ "$n" = 0002 ] && d=2026-10-01
+  printf '# ADR-%s: Topic %s\n\n- **Status:** Agreed\n- **Date:** %s\n\n## Decision\n\nText %s.\n' "$n" "$n" "$d" "$n" > "$PROJECT/docs/adr/$n-topic.md"
+done
+order="$(nsit map | grep '^- \[active\]' | sed 's/.*\[adr-\([0-9]*\)-topic\]$/\1/' | tr '\n' ' ')"
+contains "$order" "0033 0022 0018 0008 0002"
+cleanup_project
+
+t "an ADR with no Context keeps its Consequences as the why, or points to the file"
+new_project plain
+mkdir -p "$PROJECT/docs/adr"
+printf '# Use queues\n\n## Decision\n\nJobs go through a queue.\n\n## Consequences\n\nRetries become cheap.\n' > "$PROJECT/docs/adr/0100-use-queues.md"
+printf '# Use logs\n\n## Decision\n\nWe log.\n' > "$PROJECT/docs/adr/0101-use-logs.md"
+nsit scan >/dev/null
+contains "$(nsit show adr-0100-use-queues)" "why: Retries become cheap. (docs/adr/0100-use-queues.md)"
+contains "$(nsit show adr-0101-use-logs)" "why: see docs/adr/0101-use-logs.md"
 cleanup_project
