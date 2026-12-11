@@ -10,7 +10,10 @@ description: Review the project's instructions (CLAUDE.md and never-say-it-twice
    - **Duplicate:** keep the clearest line, remove the rest.
    - **Contradiction:** keep the newer decision (check `dated`), replace the old line; don't add a third.
      For two nsit entries: `nsit supersede OLD_ID --by NEW_ID --why "..."`.
-   - **Stale:** a path, script or name that no longer exists in the code. Update or remove it.
+   - **Stale:** a path, script or name that no longer exists in the code (the session start lists these
+     as "may be stale: ... (missing: ...)"; `nsit check` lists them now). Find what it became (a renamed
+     file, a new script name) and propose the line with that; remove it only if the thing is gone for good.
+     For a saved entry, `nsit supersede OLD_ID --rule "..." --why "..." --anchors "..."`.
    - **Too long:** move folder-specific lines into rules scoped with `--scope paths`.
 3. Edit the existing line in place. Never append a line that contradicts one already there.
 

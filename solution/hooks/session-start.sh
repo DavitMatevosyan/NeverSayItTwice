@@ -16,9 +16,9 @@ restored="$(nsit_restore)"
 [ -z "$restored" ] || echo "never-say-it-twice: restored $restored saved entries from the plugin backup; .claude/nsit/ was missing."
 
 # In one process: read what the project already states (release, glossary, decision records), retire rules
-# whose end condition (expires_when) is met, retire or start decisions tied to a release, check anchors,
-# rebuild .claude/nsit/map.md, then print the digest. Writes nothing if there is nothing to keep.
-# TODO(job 2): scan CLAUDE.md for backticked paths, scripts and commands that no longer exist.
+# whose end condition (expires_when) is met, retire or start decisions tied to a release, report entries
+# and CLAUDE.md lines that may be stale, rebuild .claude/nsit/map.md, then print the digest. Writes nothing
+# if there is nothing to keep.
 # TODO(job 5): warn when CLAUDE.md is over budget or has near-duplicate lines.
 nsit start
 exit 0

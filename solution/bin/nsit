@@ -483,10 +483,42 @@ EOF_RM
   [ -z "$retired" ] || echo "moved to the archive, their ADR is no longer in force: $retired"
 }
 
+# Folders a symbol search skips: dependencies, build output, version control, this store.
+NSIT_SKIP_DIRS=".git node_modules .claude vendor dist build target bin obj .venv venv __pycache__"
+
+# found_symbols FILE: which of the names listed in FILE (one per line) appear as whole words in the project's
+# files. One grep for all names.
+found_symbols() {
+  local d list="$1"
+  set --
+  for d in $NSIT_SKIP_DIRS; do set -- "$@" "--exclude-dir=$d"; done
+  grep -rIohwF "$@" -f "$list" "$NSIT_PROJECT" 2>/dev/null | sort -u
+}
+
 # Anchors still there? Refresh `verified` (at most weekly, to keep git diffs quiet) or report what's missing.
+# An anchor with a / or a . is a path; a bare name (`retryPayment`, `BillingService`) is a symbol that must
+# still appear somewhere in the code; a glob is not checked.
 scan_verify() {
-  local rec a missing week anchors
+  local rec a missing week anchors syms="" symfile found=""
   week="$(nsit_days_ago 7)"
+  # First pass: the bare names to look for, so one grep answers them all.
+  while IFS= read -r rec; do
+    [ -n "$rec" ] || continue
+    read_rec "$rec"
+    [ "$r_dir" != archive ] && [ -n "$r_anchors" ] || continue
+    for a in ${r_anchors//,/ }; do
+      case "$a" in *[!A-Za-z0-9_]*|[0-9]*|?|??) continue ;; esac
+      [ -e "$NSIT_PROJECT/$a" ] || syms="$syms$a$NL"
+    done
+  done <<EOF_IDX
+$(nsit_index)
+EOF_IDX
+  if [ -n "$syms" ]; then
+    symfile="$NSIT_DIR/state/symbols.tmp.$$"
+    mkdir -p "$NSIT_DIR/state" 2>/dev/null
+    printf '%s' "$syms" > "$symfile" 2>/dev/null && found="$NL$(found_symbols "$symfile")$NL"
+    rm -f "$symfile"
+  fi
   while IFS= read -r rec; do
     [ -n "$rec" ] || continue
     read_rec "$rec"
@@ -494,8 +526,12 @@ scan_verify() {
     missing=""
     anchors="${r_anchors//,/ }"
     for a in $anchors; do
-      case "$a" in *'*'*|*'?'*) continue ;; */*|*.*) ;; *) continue ;; esac
-      [ -e "$NSIT_PROJECT/$a" ] || missing="$missing${missing:+, }$a"
+      case "$a" in
+        *'*'*|*'?'*) continue ;;
+        */*|*.*) [ -e "$NSIT_PROJECT/${a%/}" ] || missing="$missing${missing:+, }$a" ;;
+        *[!A-Za-z0-9_]*|[0-9]*|?|??) continue ;;
+        *) [ -e "$NSIT_PROJECT/$a" ] || case "$found" in *"$NL$a$NL"*) ;; *) missing="$missing${missing:+, }$a" ;; esac ;;
+      esac
     done
     if [ -n "$missing" ]; then
       echo "may be stale: $(one_line | cut -c3- | cut -c1-160) (missing: $missing)"
@@ -505,6 +541,118 @@ scan_verify() {
   done <<EOF_IDX
 $(nsit_index)
 EOF_IDX
+}
+
+# CLAUDE.md lines that name something no longer in the project. Only `backticked` text is checked, and only
+# when it is clearly a path (its first folder exists, or it ends in a known file type), an npm/pnpm/yarn/bun
+# script (`npm run build`), or a make target (`make test`): branch names, URLs, globs and prose are left alone.
+# Reports "may be stale: CLAUDE.md:LINE "text" (missing: ...)"; never changes the file.
+scan_instructions() {
+  local md rel kind v ln line first scripts="" targets="" have_pkg="" have_make="" res="" bare=""
+  local mk=""
+  for md in "$NSIT_PROJECT/CLAUDE.md" "$NSIT_PROJECT/.claude/CLAUDE.md"; do
+    [ -f "$md" ] || continue
+    rel="${md#"$NSIT_PROJECT"/}"
+    while IFS="$US" read -r kind v ln line; do
+      [ -n "$kind" ] || continue
+      case "$kind" in
+        path)
+          first="${v%%/*}"
+          [ -e "$NSIT_PROJECT/$first" ] || continue   # `origin/main`, `feature/x`: not a path here
+          [ -e "$NSIT_PROJECT/$v" ] || res="$res$rel:$ln$US$v$US$line$NL" ;;
+        file)
+          [ -e "$NSIT_PROJECT/$v" ] || bare="$bare$rel:$ln$US$v$US$line$NL" ;;
+        script)
+          if [ -z "$have_pkg" ]; then
+            have_pkg=no
+            if [ -f "$NSIT_PROJECT/package.json" ]; then
+              have_pkg=yes
+              scripts="$NL$(awk '
+                /"scripts"[ \t]*:[ \t]*\{/ { on = 1; sub(/.*"scripts"[ \t]*:[ \t]*\{/, "") }
+                on { s = $0
+                     while (match(s, /"[^"]+"[ \t]*:/)) { k = substr(s, RSTART + 1, RLENGTH - 1); sub(/"[ \t]*:$/, "", k); print k; s = substr(s, RSTART + RLENGTH)
+                       if (match(s, /^[ \t]*"([^"\\]|\\.)*"/)) s = substr(s, RSTART + RLENGTH) }
+                     if ($0 ~ /\}/) on = 0 }
+              ' "$NSIT_PROJECT/package.json")$NL"
+            fi
+          fi
+          [ "$have_pkg" = yes ] || continue   # no package.json at the top: maybe a workspace package, don't guess
+          case "$scripts" in *"$NL$v$NL"*) ;; *) res="$res$rel:$ln${US}npm script \"$v\"$US$line$NL" ;; esac ;;
+        target)
+          if [ -z "$have_make" ]; then
+            have_make=no
+            for mk in "$NSIT_PROJECT/GNUmakefile" "$NSIT_PROJECT/makefile" "$NSIT_PROJECT/Makefile"; do
+              [ -f "$mk" ] || continue
+              have_make=yes
+              targets="$NL$(awk -F: '/^[A-Za-z0-9_.\/-][A-Za-z0-9_. \/-]*:([^=]|$)/ { n = split($1, a, " "); for (i = 1; i <= n; i++) print a[i] }' "$mk")$NL"
+            done
+          fi
+          if [ "$have_make" = no ]; then res="$res$rel:$ln${US}Makefile$US$line$NL"
+          else case "$targets" in *"$NL$v$NL"*) ;; *) res="$res$rel:$ln${US}make target \"$v\"$US$line$NL" ;; esac
+          fi ;;
+      esac
+    done <<EOF_TOK
+$(awk '
+  BEGIN {
+    split("md ts tsx js jsx mjs cjs json yml yaml toml py rb go rs java kt kts cs csproj sln fs fsproj sh bash ps1 sql html css scss vue svelte php c h cpp hpp swift lock txt cfg ini xml gradle props tf proto graphql prisma ex exs", E, " ")
+    for (i in E) EXT[E[i]] = 1
+    split("add install i remove rm up upgrade update why dlx exec create init link unlink info list ls outdated publish audit config cache global import pack version workspaces workspace set node bin help login logout run test start", B, " ")
+    for (i in B) BUILTIN[B[i]] = 1
+  }
+  /^[ \t]*(```|~~~)/ { fence = !fence; next }
+  fence { next }
+  {
+    line = $0; gsub(/\037/, " ", line); s = $0
+    while (match(s, /`[^`]+`/)) {
+      tok = substr(s, RSTART + 1, RLENGTH - 2); s = substr(s, RSTART + RLENGTH)
+      check(tok)
+    }
+  }
+  function out(kind, v) { if (!SEEN[FNR SUBSEP kind SUBSEP v]++) print kind "\037" v "\037" FNR "\037" line }
+  function check(tok,   n, seg, i, w, nw, ext) {
+    n = split(tok, seg, /&&|\|\||;|\|/)
+    for (i = 1; i <= n; i++) {
+      nw = split(seg[i], w, " ")
+      if (nw >= 3 && w[1] ~ /^(npm|pnpm|yarn|bun)$/ && w[2] == "run" && w[3] !~ /^-/) out("script", w[3])
+      else if (nw >= 2 && w[1] ~ /^(pnpm|yarn)$/ && w[2] !~ /^-/ && !(w[2] in BUILTIN) && w[2] !~ /[\/@.]/) out("script", w[2])
+      else if (w[1] == "make") { for (j = 2; j <= nw; j++) if (w[j] !~ /^-/ && w[j] !~ /=/) { out("target", w[j]); break } }
+    }
+    if (tok ~ /[ \t*?<>{}$~:@\[\]()|;&=,"\047\\]/ || tok ~ /^[\/-]/ || tok ~ /^\.\.?$/) return
+    sub(/^\.\//, "", tok); sub(/\/+$/, "", tok)
+    if (tok == "" || tok ~ /^\.env/) return
+    if (tok ~ /\//) { out("path", tok); return }
+    if (match(tok, /\.[A-Za-z][A-Za-z0-9]*$/)) { ext = tolower(substr(tok, RSTART + 1)); if (ext in EXT) out("file", tok) }
+  }
+' "$md")
+EOF_TOK
+  done
+  # File names without a folder: fine if they exist anywhere in the project (one find for all of them).
+  if [ -n "$bare" ]; then
+    local found d nm first_name=1
+    set -- "$NSIT_PROJECT"
+    for d in $NSIT_SKIP_DIRS; do set -- "$@" -name "$d" -prune -o; done
+    set -- "$@" -type f "("
+    while IFS= read -r nm; do
+      [ -n "$nm" ] || continue
+      [ -n "$first_name" ] || set -- "$@" -o
+      set -- "$@" -name "$nm"; first_name=""
+    done <<EOF_NAMES
+$(printf '%s' "$bare" | awk -F "$US" '!s[$2]++ { print $2 }')
+EOF_NAMES
+    set -- "$@" ")" -print
+    found="$NL$(find "$@" 2>/dev/null | sed 's#.*/##' | sort -u)$NL"
+    while IFS="$US" read -r ln v line; do
+      [ -n "$ln" ] || continue
+      case "$found" in *"$NL$v$NL"*) ;; *) res="$res$ln$US$v$US$line$NL" ;; esac
+    done <<EOF_BARE
+$bare
+EOF_BARE
+  fi
+  [ -n "$res" ] || return 0
+  printf '%s' "$res" | awk -F "\037" '
+    { if (!($1 in M)) { O[++n] = $1; L[$1] = $3 } M[$1] = M[$1] (M[$1] != "" ? ", " : "") $2 }
+    END { for (i = 1; i <= n; i++) { t = L[O[i]]; gsub(/^[ \t]+|[ \t]+$/, "", t); if (length(t) > 140) t = substr(t, 1, 137) "..."
+            print "may be stale: " O[i] " \"" t "\" (missing: " M[O[i]] ")" } }'
 }
 
 # Build .claude/nsit/map.md from the store. Rewritten only when its content changes.
@@ -591,14 +739,19 @@ cmd_scan() {
   out="$(
     scan_import
     if [ -d "$NSIT_DIR" ]; then scan_expiry; scan_release_bound; scan_verify; fi
+    scan_instructions
   )"
-  [ -d "$NSIT_DIR" ] || return 0   # nothing found and nothing saved: write nothing
-  build_map
-  nsit_backup
-  if ! ls "$NSIT_LOGIC"/*.md >/dev/null 2>&1 && has_code; then
-    logic_hint="no key logic recorded yet: when you work out how a part of this code works, keep it with the map skill (nsit logic)."
-    out="$out${out:+$NL}$logic_hint"
-  fi
+  case "$out" in
+    *"may be stale: "*) out="$out${NL}for each line that may be stale, propose one replacement edit to the person (tidy skill); change nothing without their OK." ;;
+  esac
+  if [ -d "$NSIT_DIR" ]; then
+    build_map
+    nsit_backup
+    if ! ls "$NSIT_LOGIC"/*.md >/dev/null 2>&1 && has_code; then
+      logic_hint="no key logic recorded yet: when you work out how a part of this code works, keep it with the map skill (nsit logic)."
+      out="$out${out:+$NL}$logic_hint"
+    fi
+  fi   # else nothing found and nothing saved: write nothing, only report
   [ -n "$out" ] || return 0
   if [ -n "$quiet" ]; then printf '%s\n' "$out" | sed 's/^/never-say-it-twice: /'; else printf '%s\n' "$out"; fi
 }
