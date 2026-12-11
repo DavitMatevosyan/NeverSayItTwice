@@ -22,8 +22,11 @@ nsit: the project map (decisions, terms, key logic) with who, when and why
   nsit add --rule TEXT --why TEXT [--who NAME] [--dated YYYY-MM-DD] [--release pre|post[:VERSION]]
            [--scope global|paths|task|moment] [--paths 'src/api/**'] [--task 'release,deploy']
            [--moment 'Bash(git push*)'] [--avoid PATTERN] [--expires-when COND] [--anchors 'path,..'] [--id SLUG]
+           [--separate]
                                a decision. --release pre: applies until that release ships;
                                post: applies only once it has shipped. No VERSION = the next release.
+                               Saying the same thing again adds nothing; a decision on a subject that
+                               already has one is refused (replace it with supersede, or add --separate).
   nsit term NAME --means TEXT [--aka 'other,names'] [--why TEXT] [--who NAME] [--dated DATE] [--anchors ..]
                                a term or definition in the project's own language
   nsit logic NAME --how TEXT --anchors 'path,..' [--why TEXT] [--who NAME] [--dated DATE]
@@ -43,7 +46,10 @@ nsit: the project map (decisions, terms, key logic) with who, when and why
                                retire OLD in favour of another entry or a new decision (kept in the archive
                                with replaced_by, the date and the reason)
 
-  Not built yet: learn, tidy.
+  nsit tidy                    lines said twice (CLAUDE.md and decisions), decisions on the same subject,
+                               a CLAUDE.md over its length budget: reported, never changed
+
+  Not built yet: learn.
 
 COND for --expires-when: date:YYYY-MM-DD | merged:<branch> | tag:<name> | file-exists:<path> | file-missing:<path>
   The rule retires on that date, once the branch is merged into the checked-out branch, once the tag
@@ -109,14 +115,15 @@ common_opts_help="(ask the person why, once, if they didn't say)"
 
 cmd_add() {
   local rule="" why="" who="" scope="global" paths="" task="" moment="" avoid="" expires="" anchors="" id=""
-  local dated="" release=""
+  local dated="" release="" separate="" match kind mid mrule same=""
   while [ $# -gt 0 ]; do
-    [ $# -ge 2 ] || die "option $1 needs a value"
+    [ "$1" = --separate ] || [ $# -ge 2 ] || die "option $1 needs a value"
     case "$1" in
       --rule) rule="$2" ;; --why) why="$2" ;; --who) who="$2" ;; --scope) scope="$2" ;;
       --paths) paths="$2" ;; --task) task="$2" ;; --moment) moment="$2" ;; --avoid) avoid="$2" ;;
       --expires-when) expires="$2" ;; --anchors) anchors="$2" ;; --id) id="$2" ;;
       --dated) dated="$2" ;; --release) release="$2" ;;
+      --separate) separate=1; shift; continue ;;
       *) die "unknown option for add: $1" ;;
     esac
     shift 2
@@ -134,7 +141,28 @@ cmd_add() {
   [ -n "$id" ] || die "could not make an id from the rule"
 
   nsit_init_store || die "cannot create $NSIT_DIR"
-  # TODO(job 5): find rules on the same subject (id, anchors, wording) and supersede them instead.
+  # One decision per subject: saying the same thing again adds nothing; a new decision on a subject that
+  # already has one replaces it (supersede) instead of standing next to it. NSIT_REPLACING: the entry
+  # `nsit supersede` is retiring, which doesn't count.
+  if [ -z "$separate" ]; then
+    while IFS="$US" read -r kind mid mrule; do
+      [ -n "$mid" ] || continue
+      if [ "$kind" = dup ]; then
+        echo "nsit: already saved as $mid: $mrule. Nothing added."
+        return 0
+      fi
+      same="$same  - $mid: $mrule$NL"
+    done <<EOF_SAME
+$(case "$scope" in paths) w="$paths" ;; moment) w="$moment" ;; task) w="$task" ;; *) w="" ;; esac
+  same_subject "$rule" "$anchors" "${NSIT_REPLACING:-}" "$scope" "$w" "$release")
+EOF_SAME
+    if [ -n "$same" ]; then
+      printf 'nsit: not added. A decision on the same subject already exists:\n%s' "$same" >&2
+      echo "If this one replaces it: nsit supersede <id> --rule \"...\" --why \"...\" (keeps the old one in the archive)." >&2
+      echo "If it is a separate decision that doesn't change that one, run the same nsit add with --separate." >&2
+      exit 1
+    fi
+  fi
   ! find_entry "$id" >/dev/null || die "'$id' already exists: update it with supersede instead of adding a duplicate"
   local base="" status="active"
   if [ -n "$release" ]; then
@@ -231,7 +259,7 @@ cmd_supersede() {
     [ $# -eq 0 ] || die "with --by, only --why may follow"
     find_entry "$by" >/dev/null || die "no entry '$by' to supersede with"
   else
-    out="$(bash "$NSIT_LIB/../bin/nsit" add "$@")" || exit 1
+    out="$(NSIT_REPLACING="$old" bash "$NSIT_LIB/../bin/nsit" add "$@")" || exit 1
     echo "$out"
     by="$(printf '%s\n' "$out" | sed -n 's/^nsit: saved decision \([^ ]*\).*/\1/p' | head -1)"
     [ -n "$by" ] || die "could not save the new decision"
@@ -731,7 +759,7 @@ has_code() {
 }
 
 cmd_scan() {
-  local quiet="" out logic_hint=""
+  local quiet="" out logic_hint="" tidy_n=""
   [ "${1:-}" = "--quiet" ] && quiet=1
   SCAN_CHANGED=""
   # Half-written files from a session that was stopped mid-write.
@@ -741,6 +769,10 @@ cmd_scan() {
     if [ -d "$NSIT_DIR" ]; then scan_expiry; scan_release_bound; scan_verify; fi
     scan_instructions
   )"
+  if [ -n "$quiet" ]; then
+    tidy_n="$(tidy_findings | wc -l | tr -d ' ')"
+    [ "${tidy_n:-0}" -eq 0 ] || out="$out${out:+$NL}$tidy_n thing(s) to tidy in the instructions (said twice, same subject, too long): run nsit tidy and propose the edits (tidy skill)."
+  fi
   case "$out" in
     *"may be stale: "*) out="$out${NL}for each line that may be stale, propose one replacement edit to the person (tidy skill); change nothing without their OK." ;;
   esac
@@ -767,6 +799,25 @@ cmd_map() {
 # Session start in one process: scan, then the digest.
 cmd_start() { cmd_scan --quiet; [ -d "$NSIT_DIR" ] && cmd_digest; return 0; }
 
+# What to clean up in the instructions: lines said twice, decisions on the same subject, a CLAUDE.md over
+# budget (see tidy.awk). Reports only; the tidy skill has Claude propose the edits.
+NSIT_MD_MAX_LINES=300 NSIT_MD_MAX_BYTES=30000
+tidy_findings() {
+  local f
+  set --
+  for f in "$NSIT_PROJECT/CLAUDE.md" "$NSIT_PROJECT/.claude/CLAUDE.md" "$NSIT_RULES"/*.md; do [ -f "$f" ] && set -- "$@" "$f"; done
+  [ $# -gt 0 ] || return 0
+  awk -v maxlines="$NSIT_MD_MAX_LINES" -v maxbytes="$NSIT_MD_MAX_BYTES" -f "$NSIT_LIB/subject.awk" -f "$NSIT_LIB/tidy.awk" "$@"
+}
+
+cmd_tidy() {
+  local out
+  out="$(tidy_findings)"
+  if [ -z "$out" ]; then echo "nsit: nothing to tidy."; return 0; fi
+  printf '%s\n' "$out"
+  echo "For each: propose one edit (keep the clearest line, edit it in place; for two decisions, nsit supersede OLD --by NEW). See the tidy skill."
+}
+
 # What retired and what may be stale, now (the session start does the same, quietly).
 cmd_check() {
   local out
@@ -790,7 +841,8 @@ case "${1:-}" in
   digest) cmd_digest ;;
   redact) nsit_redact ;;
   check) cmd_check ;;
-  learn|tidy) cmd_todo "$1" ;;  # TODO(jobs 4, 5)
+  tidy) cmd_tidy ;;
+  learn) cmd_todo "$1" ;;  # TODO(job 4)
   -h|--help|help|"") usage ;;
   *) usage >&2; exit 2 ;;
 esac

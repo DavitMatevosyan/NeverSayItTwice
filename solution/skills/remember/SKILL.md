@@ -11,7 +11,10 @@ is merged", "don't edit files in src/gen, they're generated". Skip one-off instr
 ## Before you save
 
 1. Run `nsit list`. If a decision on the same subject exists, don't add a second one: replace it with
-   `nsit supersede OLD_ID --rule "..." --why "..."` (contradicting lines are worse than none). The old one
+   `nsit supersede OLD_ID --rule "..." --why "..."` (contradicting lines are worse than none).
+   `nsit add` checks this too: it adds nothing when the same thing is already saved, and refuses a decision
+   on a subject that already has one, naming it. Then supersede it, or, only if the two really are separate
+   decisions that both hold (Jest for the old suites, Vitest for new code), run the same add with `--separate`. The old one
    is kept in the archive with what replaced it, when and why. If another entry already says it, use
    `nsit supersede OLD_ID --by NEW_ID --why "..."`. For an ADR entry, also offer to update the ADR's status
    line ("Superseded by ADR-00NN"), since the ADR is where the project keeps it.

@@ -18,8 +18,9 @@ for kind in empty plain git monolith; do
   contains "$(cat "$f")" "when: 20"
   exists "$PROJECT/.claude/nsit/.gitignore"
 
-  t "$kind: add refuses a duplicate id and a missing why"
-  not_ok nsit add --rule 'Use pnpm, not npm' --why 'again'
+  t "$kind: saying it again adds nothing; a missing why is refused"
+  contains "$(nsit add --rule 'Use pnpm, not npm' --why 'again')" "already saved as use-pnpm-not-npm"
+  ok test "$(ls "$PROJECT/.claude/nsit/rules" | wc -l | tr -d ' ')" = 1
   not_ok nsit add --rule 'Something without a reason'
 
   t "$kind: list, show and digest bring it back"
