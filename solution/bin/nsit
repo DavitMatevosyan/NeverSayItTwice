@@ -767,7 +767,7 @@ has_code() {
 }
 
 cmd_scan() {
-  local quiet="" out logic_hint="" tidy_n=""
+  local quiet="" out logic_hint="" tidy_n="" scrubbed=""
   [ "${1:-}" = "--quiet" ] && quiet=1
   SCAN_CHANGED=""
   # Half-written files from a session that was stopped mid-write.
@@ -785,6 +785,8 @@ cmd_scan() {
     *"may be stale: "*) out="$out${NL}for each line that may be stale, propose one replacement edit to the person (tidy skill); change nothing without their OK." ;;
   esac
   if [ -d "$NSIT_DIR" ]; then
+    scrubbed="$(nsit_scrub_store)"
+    [ -z "$scrubbed" ] || out="$out${out:+$NL}scrubbed $scrubbed stored file(s) that held text that now counts as secret (a .env value or a token)."
     build_map
     nsit_backup
     if ! ls "$NSIT_LOGIC"/*.md >/dev/null 2>&1 && has_code; then

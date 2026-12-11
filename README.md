@@ -55,9 +55,15 @@ inside the hook time limit on a large monolith and on Windows, where starting a 
 0.3 s on Linux).
 | `CLAUDE.md` | Only when you accept an edit Claude proposes (replacing a line, not adding one). |
 
-**Secrets:** every value passes through `nsit redact` before it is written: known key and token shapes,
-`NAME=value` for secret-like names, and any value found in the project's `.env` files are replaced with
-`[redacted]`.
+**Secrets:** every value passes through `nsit redact` before it is written, also into ids and file names:
+known key and token shapes, `NAME=value` for secret-like names, values from the project's `.env` files
+(`.env`, `.env.local`, ... at the top and two folders down, examples excluded), and long random-looking tokens
+of no known shape (32+ characters that switch between letters and digits like random text does, long hex,
+base64) are replaced with `[redacted]`. A plain word under an ordinary name (`POSTGRES_DB=shop`) is kept, and
+so is a plain word used as a folder name in a path. Failed commands keep only their shape and one cleaned-up
+line, for the session only. At every session start the store is scrubbed again with the current rules (a value
+added to `.env` later is removed from older entries, and an id that held it is renamed), then the backup is
+refreshed from it. CamelCase names and long file paths are kept; a UUID or commit hash in text may be hidden.
 
 ## Works anywhere
 
