@@ -9,6 +9,19 @@ prompt="$(printf '%s' "$input" | json_get prompt)"
 session="$(printf '%s' "$input" | json_get session_id)"
 [ -n "$prompt" ] || exit 0
 
+# The person lifts a block: "/never-say-it-twice:allow ID" (or the command's text, if it arrives expanded).
+# Only a prompt the person sends can do this; the command can't be run by Claude (disable-model-invocation).
+allow_id="$(printf '%s\n' "$prompt" | sed -n -E 's#^[[:space:]]*(/(never-say-it-twice:)?allow|never-say-it-twice-allow:)[[:space:]]+([A-Za-z0-9_.-]+).*#\3#p' | head -1)"
+if [ -n "$allow_id" ]; then
+  if [ "$(breaks_of "$allow_id")" -gt 0 ]; then
+    breaks_set "$allow_id" 0
+    echo "never-say-it-twice: the person lifted the block on rule $allow_id; its break count starts again."
+  else
+    echo "never-say-it-twice: rule $allow_id was not blocked (no breaks counted). Rule ids: nsit list."
+  fi
+  exit 0
+fi
+
 # Wording that usually carries a decision, a rule with an end, or a correction.
 decision_re="(^|[^a-z])(let'?s|we (agreed|decided|use)|from now on|going forward|don'?t|do not|never|always|until|instead of|stop|remember|i told you)([^a-z]|$)"
 
@@ -114,5 +127,15 @@ $(PROMPT="$prompt" awk '
 EOF_TASK
   [ -z "$picked" ] || printf 'never-say-it-twice: decisions this project made for this kind of task:\n%s' "$picked"
 fi
-# TODO(job 6): if this is a correction of a rule that was broken again, ask Claude to add an `avoid` pattern.
+# A correction of something already said ("I told you not to..."): make the rule enforceable, so a third
+# time is blocked instead of repeated.
+if printf '%s' "$prompt" | tr '[:upper:]' '[:lower:]' | grep -Eq "(^|[^a-z])(i (told|asked) you|i said|how many times|you keep|you did it again|again[!.]|stop doing)([^a-z]|$)"; then
+  cat <<'MSG'
+never-say-it-twice: this sounds like a correction of something already agreed. Make it enforceable: if a saved
+rule covers it, replace it with the same rule plus what to avoid (nsit supersede ID --rule "..." --why "..."
+--avoid 'PATTERN', a command like 'npm test' or a path glob like 'src/gen/**'). If it is a CLAUDE.md line, adopt
+it as a rule the same way (nsit add ... --avoid ... --source CLAUDE.md). Breaking it again is then reminded twice,
+then blocked.
+MSG
+fi
 exit 0

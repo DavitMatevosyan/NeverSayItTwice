@@ -63,10 +63,61 @@ EOF_SEG
   esac
 }
 
+# avoid_matches PATTERN: does this call do what a rule says to avoid? "Bash(...)" / "Edit(...)" as for moments;
+# a bare pattern is a command ("npm test" also matches "npm test -- --watch" and "cd web && npm test") for
+# Bash, and a path glob ("src/gen/**") for file tools.
+avoid_matches() {
+  local p="$1" seg
+  case "$p" in *"("*")") moment_matches "$p"; return ;; esac
+  if [ "$tool" = Bash ]; then
+    while IFS= read -r seg; do
+      # shellcheck disable=SC2254
+      case "$seg" in "$p"|"$p "*|$p) return 0 ;; esac
+    done <<EOF_SEG
+$segments
+EOF_SEG
+    return 1
+  fi
+  [ "$tool" != Read ] || return 1   # reading a file breaks nothing
+  path_matches "$rel" "$p"
+}
+
+# Only the person lifts a block: while a rule is blocked, Claude may not change the break counters or
+# that rule's file (the store's own CLI refuses to retire it too).
+blocked="$(blocked_ids)"
+if [ -n "$blocked" ]; then
+  guard=""
+  case "$target" in *.claude/nsit/state*|*nsit/state/breaks*) guard="the plugin's break counters" ;; esac
+  while IFS= read -r b; do
+    [ -n "$b" ] || continue
+    case "$target" in *".claude/nsit/rules/$b.md"*|*"rules/$b.md"*) guard="the blocked rule $b" ;; esac
+  done <<EOF_B
+$blocked
+EOF_B
+  if [ -n "$guard" ] && [ "$tool" != Read ]; then
+    emit_deny "never-say-it-twice: $guard can only be changed by the person, while a rule is blocked. Ask them: they lift a block with /never-say-it-twice:allow <id>."
+    exit 0
+  fi
+fi
+
 # Rules for this file or command, and key logic for this file: each shown once per session.
-rules="" notes=""
+# A rule whose `avoid` pattern this call matches counts a break: a reminder twice, then a block.
+rules="" notes="" avoided="$NL"
 while IFS="$US" read -r kind id scope paths moment task origin line; do
   [ -n "$id" ] || continue
+  if [ "$kind" = avoid ]; then
+    avoid_matches "$moment" || continue
+    n=$(( $(breaks_of "$id") + 1 ))
+    breaks_set "$id" "$n"
+    if [ "$n" -gt "$NSIT_MAX_BREAKS" ]; then
+      emit_deny "never-say-it-twice: blocked. This would break a rule the project agreed, already broken $((n - 1)) times:$NL$line${NL}Do it another way. If the rule is wrong or this case is an exception, ask the person: only they can lift the block (/never-say-it-twice:allow $id) or change the rule."
+      exit 0
+    fi
+    rules="$rules$line (this breaks it: $n of $NSIT_MAX_BREAKS before it is blocked; do it another way unless the person says otherwise)$NL"
+    avoided="$avoided$id$NL"
+    continue
+  fi
+  case "$avoided" in *"$NL$id$NL"*) continue ;; esac
   hit=""
   case "$kind/$scope" in
     logic/*) [ "$tool" != Bash ] && path_matches "$rel" "$paths" && hit=1 ;;
@@ -88,7 +139,4 @@ fi
 [ -z "$notes" ] || out="$out${out:+$NL}never-say-it-twice: key logic for $rel, as recorded for this project:$NL$notes"
 [ -z "$out" ] || emit_context PreToolUse "$(printf '%s' "$out" | cut -c1-600 | head -40)"
 
-# TODO(job 6): for each active rule with `avoid` matching $target: count a break in state/;
-#              first time emit_context a reminder (rule, who, why); after 2 breaks emit_deny.
-# TODO(job 4): if $target matches a known failure fingerprint, emit_context the way that works.
 exit 0

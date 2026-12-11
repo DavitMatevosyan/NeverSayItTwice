@@ -52,8 +52,11 @@ Add `--expires-when` when the rule has an end: `date:2026-12-10`, `merged:featur
 `--expires-when merged:<the redesign branch>`: ask for the branch name if it wasn't said. The rule retires
 on its own at the next session start once the condition is met; `nsit check` does it now.
 
-Add `--avoid` with a command regex or path glob when the rule forbids an action, so it can be blocked
-if it keeps getting broken. Add `--anchors` with the paths or names the rule depends on, so it can be
+Add `--avoid` when the rule forbids an action, so it can be blocked if it keeps getting broken: a command
+(`--avoid 'npm test'`, which also matches `npm test -- --watch`), a path glob for edits (`--avoid 'src/gen/**'`),
+or `Bash(git push --force*)` / `Edit(src/gen/**)`. Breaking it is reminded twice, then blocked; only the person
+lifts a block (`/never-say-it-twice:allow <id>`). Never try to get around a block: ask the person.
+A CLAUDE.md line the person wants enforced is adopted the same way, with `--source CLAUDE.md`. Add `--anchors` with the paths or names the rule depends on, so it can be
 flagged when the code moves.
 
 Run `nsit` as one plain command (no pipes, `&&`, redirects or `$(...)`): the plugin approves exactly that
