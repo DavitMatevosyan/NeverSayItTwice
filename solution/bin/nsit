@@ -66,8 +66,6 @@ find_entry() {
 }
 
 # write_entry FILE BODY KEY=VALUE...: one entry file, every value on one line and redacted in one pass.
-NL='
-'
 write_entry() {
   local file="$1" body="$2" kv k v doc raw
   shift 2

@@ -6,7 +6,6 @@
 # scan reads a short, fixed list of files (never the whole tree) and parses all ADRs in one awk run and all
 # glossaries in another, instead of running tools per file or per field.
 
-US="$(printf '\037')"   # field separator for internal records (never collapses like a tab does in `read`)
 
 # Folders a scan never looks inside.
 SCAN_SKIP='/(node_modules|vendor|\.git|dist|build|target|\.venv|venv|__pycache__|\.next|coverage|\.claude)/'

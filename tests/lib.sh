@@ -79,10 +79,11 @@ nsit() { bash "$NSIT" "$@"; }
 hook() { local name="$1"; shift; bash "$HOOKS/$name.sh" "$@"; }
 
 # Hook input, hand-made like Claude Code's.
-json_prompt() { printf '{"session_id":"s1","hook_event_name":"UserPromptSubmit","prompt":"%s"}' "$1"; }
-json_bash()   { printf '{"session_id":"s1","hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"%s"}}' "$1"; }
-json_file()   { printf '{"session_id":"s1","hook_event_name":"PreToolUse","tool_name":"%s","tool_input":{"file_path":"%s"}}' "$1" "$2"; }
-json_start()  { printf '{"session_id":"s1","hook_event_name":"SessionStart","source":"startup"}'; }
+# The session is s1 unless SID says otherwise (a new session shows rules again).
+json_prompt() { printf '{"session_id":"%s","hook_event_name":"UserPromptSubmit","prompt":"%s"}' "${SID:-s1}" "$1"; }
+json_bash()   { printf '{"session_id":"%s","hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"%s"}}' "${SID:-s1}" "$1"; }
+json_file()   { printf '{"session_id":"%s","hook_event_name":"PreToolUse","tool_name":"%s","tool_input":{"file_path":"%s"}}' "${SID:-s1}" "$1" "$2"; }
+json_start()  { printf '{"session_id":"%s","hook_event_name":"SessionStart","source":"startup"}' "${SID:-s1}"; }
 
 # --- assertions --------------------------------------------------------------------------------
 pass() { T_COUNT=$((T_COUNT + 1)); }

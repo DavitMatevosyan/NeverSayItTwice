@@ -2,6 +2,9 @@
 # Shared helpers for the never-say-it-twice hooks and the nsit CLI.
 # Plain bash 3.2 (the macOS default) and POSIX tools only: no jq, Node or Python. No network calls.
 
+US=$'\037'   # field separator for internal records (never collapses like a tab does in `read`)
+NL=$'\n'
+
 # Where the plugin lives, and where the project's store lives.
 NSIT_PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 
@@ -190,6 +193,48 @@ nsit_index() {
     fm { i = index($0, ":"); if (i) { k = substr($0, 1, i - 1); v = substr($0, i + 1); sub(/^ /, "", v); V[k] = v } }
     END { flush() }
   ' "$@"
+}
+
+# scoped_records: the active entries that are shown at a moment, in one awk run, one per line, fields \037:
+#   kind id scope paths moment task origin line
+# kind decision (scope paths, moment or task) or logic; `line` is the text to show, ready to print.
+scoped_records() {
+  local f
+  set --
+  for f in "$NSIT_RULES"/*.md "$NSIT_LOGIC"/*.md; do [ -f "$f" ] && set -- "$@" "$f"; done
+  [ $# -gt 0 ] || return 0
+  awk '
+    function flush(   kind, line) {
+      if (cur == "" || V["status"] != "active") return
+      kind = V["kind"]; if (kind == "") kind = "decision"
+      if (kind == "logic") {
+        line = "- " V["name"] ": " V["how"] (V["why"] != "" ? " Why: " V["why"] : "") " (" V["who"] ", " V["dated"] ")"
+        print "logic\037" V["id"] "\037\037" V["anchors"] "\037\037\037" V["origin"] "\037" line
+      } else if (kind == "decision" && V["scope"] ~ /^(paths|moment|task)$/) {
+        line = "- " V["rule"] " (why: " V["why"] "; " V["who"] ", " V["dated"] ") [" V["id"] "]"
+        print "decision\037" V["id"] "\037" V["scope"] "\037" V["paths"] "\037" V["moment"] "\037" V["task"] "\037" V["origin"] "\037" line
+      }
+    }
+    FNR == 1 { flush(); cur = FILENAME; split("", V); fm = 0; if ($0 == "---") { fm = 1; next } }
+    fm && $0 == "---" { fm = 0; next }
+    fm { i = index($0, ":"); if (i) { k = substr($0, 1, i - 1); v = substr($0, i + 1); sub(/^ /, "", v); V[k] = v } }
+    END { flush() }
+  ' "$@"
+}
+
+# path_matches REL PATTERNS: REL (relative to the project) matches one of the comma-separated patterns:
+# a glob (`src/api/**`, `*.sql`; `*` also crosses folders) or a folder (`src/api`, `src/api/`).
+path_matches() {
+  local rel="$1" p pats
+  pats="${2//,/ }"
+  set -f
+  for p in $pats; do
+    p="${p%/}"
+    # shellcheck disable=SC2254
+    case "$rel" in "$p"|"$p"/*|$p) set +f; return 0 ;; esac
+  done
+  set +f
+  return 1
 }
 
 # rule_get FILE KEY: one frontmatter value of a rule file.
