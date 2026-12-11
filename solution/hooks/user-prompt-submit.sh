@@ -18,6 +18,11 @@ never-say-it-twice: this message may hold a project decision, a rule with an end
 If it does, keep it with the remember skill (nsit add: rule, why, who, scope, expiry). If it changes or
 repeats an existing rule (see `nsit list`), update that rule instead of adding another. Never store secret values.
 MSG
+  # Decisions already saved on this subject: the message may change one ("we switched to pnpm" after "use npm").
+  same="$(same_subject "$prompt" | head -3 | awk -F "$US" '{ print "- " $3 " [" $2 "]" }')"
+  if [ -n "$same" ]; then
+    printf 'Already decided on this subject (if the message changes it: nsit supersede <id> --rule ... --why ...):\n%s\n' "$same"
+  fi
 fi
 
 # Project terms the prompt uses: give their meaning, once per session. One awk pass over all term files,

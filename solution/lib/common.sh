@@ -7,6 +7,7 @@ NL=$'\n'
 
 # Where the plugin lives, and where the project's store lives.
 NSIT_PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
+NSIT_COMMON_LIB="$NSIT_PLUGIN_ROOT/lib"   # the awk programs next to this file
 
 # The project this session works in. In order: what SessionStart exported for this session, Claude Code's
 # own variable (set for hooks), the nearest folder up that already has a store, the nearest folder up that
@@ -220,6 +221,13 @@ scoped_records() {
     fm { i = index($0, ":"); if (i) { k = substr($0, 1, i - 1); v = substr($0, i + 1); sub(/^ /, "", v); V[k] = v } }
     END { flush() }
   ' "$@"
+}
+
+# same_subject TEXT [ANCHORS] [EXCLUDE_ID] [SCOPE] [WHERE] [RELEASE]: saved decisions on the same subject as
+# TEXT (see subject.awk and subject-match.awk), one per line, fields \037: dup|same, id, rule. One awk run.
+same_subject() {
+  ls "$NSIT_RULES"/*.md >/dev/null 2>&1 || return 0
+  awk -v text="$1" -v anchors="${2:-}" -v exclude="${3:-}" -v scope="${4:-}" -v where="${5:-}" -v release="${6:-}" -f "$NSIT_COMMON_LIB/subject.awk" -f "$NSIT_COMMON_LIB/subject-match.awk" "$NSIT_RULES"/*.md
 }
 
 # path_matches REL PATTERNS: REL (relative to the project) matches one of the comma-separated patterns:
