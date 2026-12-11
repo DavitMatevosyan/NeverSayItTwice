@@ -49,7 +49,9 @@ nsit: the project map (decisions, terms, key logic) with who, when and why
   nsit tidy                    lines said twice (CLAUDE.md and decisions), decisions on the same subject,
                                a CLAUDE.md over its length budget: reported, never changed
 
-  Not built yet: learn.
+  nsit learn --failed CMD --works CMD --why TEXT [--who NAME]
+                               a command that fails here and the one that works: shown before the
+                               failing command from then on
 
 COND for --expires-when: date:YYYY-MM-DD | merged:<branch> | tag:<name> | file-exists:<path> | file-missing:<path>
   The rule retires on that date, once the branch is merged into the checked-out branch, once the tag
@@ -799,6 +801,31 @@ cmd_map() {
 # Session start in one process: scan, then the digest.
 cmd_start() { cmd_scan --quiet; [ -d "$NSIT_DIR" ] && cmd_digest; return 0; }
 
+# nsit learn --failed CMD --works CMD --why TEXT [--who NAME]: a command that fails in this project and the
+# one that works instead. Kept as a decision shown before the failing command (a moment rule), with an
+# `avoid` pattern so it can be blocked if it keeps being run.
+cmd_learn() {
+  local failed="" works="" why="" who="" id pat
+  while [ $# -gt 0 ]; do
+    [ $# -ge 2 ] || die "option $1 needs a value"
+    case "$1" in
+      --failed) failed="$2" ;; --works) works="$2" ;; --why) why="$2" ;; --who) who="$2" ;;
+      *) die "unknown option for learn: $1" ;;
+    esac
+    shift 2
+  done
+  [ -n "$failed" ] && [ -n "$works" ] || die "learn needs --failed 'the command that fails' --works 'the one that works'"
+  [ -n "$why" ] || die "learn needs --why: what was wrong with the failing command"
+  [ -n "$who" ] || who="Claude, after it failed in a session"
+  failed="$(cmd_shape "$failed")"; works="$(printf '%s' "$works" | tr '\n' ' ' | sed 's/ *$//')"
+  [ -n "$failed" ] || die "could not read the failing command"
+  pat="$failed"
+  id="$(slug "learn-$(clean "$failed")")"
+  if find_entry "$id" >/dev/null; then echo "nsit: already learned: $id (see nsit show $id)"; return 0; fi
+  cmd_add --rule "Run \`$works\`, not \`$failed\`" --why "$why" --who "$who" \
+    --scope moment --moment "Bash($pat*)" --avoid "$pat" --id "$id" --separate
+}
+
 # What to clean up in the instructions: lines said twice, decisions on the same subject, a CLAUDE.md over
 # budget (see tidy.awk). Reports only; the tidy skill has Claude propose the edits.
 NSIT_MD_MAX_LINES=300 NSIT_MD_MAX_BYTES=30000
@@ -826,7 +853,6 @@ cmd_check() {
   case "$out" in *"retired: "*|*"may be stale: "*) ;; *) echo "nsit: nothing to retire, nothing stale." ;; esac
 }
 
-cmd_todo() { echo "nsit $1: not built yet" >&2; exit 0; }
 
 case "${1:-}" in
   add) shift; cmd_add "$@" ;;
@@ -842,7 +868,7 @@ case "${1:-}" in
   redact) nsit_redact ;;
   check) cmd_check ;;
   tidy) cmd_tidy ;;
-  learn) cmd_todo "$1" ;;  # TODO(job 4)
+  learn) shift; cmd_learn "$@" ;;
   -h|--help|help|"") usage ;;
   *) usage >&2; exit 2 ;;
 esac
