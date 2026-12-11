@@ -87,3 +87,23 @@ not_ok nsit supersede use-pnpm-not-npm --by no-such-id
 not_ok nsit supersede use-pnpm-not-npm --rule 'x'
 contains "$(json_bash "nsit supersede use-pnpm-not-npm --by adr-0030-no-code-graph" | hook pre-tool-use)" '"allow"'
 cleanup_project
+
+t "Supersedes fields as real projects write them: parts, S3, dates"
+new_project plain
+mkdir -p "$PROJECT/docs/adr"
+adr 0003-auth "Agreed"
+adr 0004-hosting "Agreed"
+adr 0006-storage "Agreed" '- **Supersedes:** the MinIO parts of ADR-0004 (the `minio` service and "MinIO via the S3 API")'
+adr 0013-merges "Agreed"
+adr 0023-delivers "Agreed" '- **Supersedes:** the parts of ADR-0013 that keep merging with Davit (2026-11-16)'
+adr 0029-graph "Agreed"
+adr 0030-no-graph "Agreed" '- **Supersedes:** ADR-0029'
+adr 0031-list "Agreed" '- **Replaces:** 0003, 0013'
+nsit scan >/dev/null
+contains "$(nsit show adr-0004-hosting)" "status: active"
+contains "$(nsit show adr-0004-hosting)" "partly_superseded_by: ADR-0006"
+contains "$(nsit show adr-0013-merges)" "partly_superseded_by: ADR-0023"
+contains "$(nsit show adr-0029-graph)" "status: superseded"
+contains "$(nsit show adr-0003-auth)" "replaced_by: ADR-0031"
+contains "$(nsit show adr-0013-merges)" "replaced_by: ADR-0031"
+cleanup_project

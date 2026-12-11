@@ -180,21 +180,26 @@ gen_adrs() {
       if (!match(l, /^[A-Za-z][A-Za-z ]*:/)) { fkey = ""; return }
       fkey = tolower(trim(substr(l, 1, RLENGTH - 1))); fval = trim(substr(l, RLENGTH + 1))
     }
-    function reset() { title = date = status = deciders = decision = context = conseq = sec = supersedes = ""; fm = 0 }
+    function reset() { title = date = status = deciders = decision = context = conseq = sec = supersedes = psupersedes = ""; fm = 0 }
     { sub(/\r$/, "") }   # Windows line endings
-    # ADR numbers named after "supersedes" / "replaces" in a status value, or all numbers in a
-    # "Supersedes:" / "Replaces:" field. Prose elsewhere ("this replaces the old flow") is ignored.
-    function sup_refs(s, whole,   l, p) {
+    # ADR numbers named after "supersedes" / "replaces" in a status value, or in a "Supersedes:" /
+    # "Replaces:" field. Only "ADR-N" counts (a bare number only when the field holds nothing else), so
+    # "S3" or a date never becomes an ADR. "the parts of ADR-0013 that ..." marks ADR-0013 partly superseded.
+    # Prose elsewhere ("this replaces the old flow") is ignored.
+    function sup_refs(s, whole,   l, p, refs, partial) {
       l = tolower(s)
+      if (l ~ /(to|will|would) (supersede|replace)/) return
       if (!whole) {
-        if (l ~ /(to|will|would) (supersede|replace)/) return
         if (!match(l, /(^|[^a-z])(supersedes|replaces)[^a-z]/)) return
         l = substr(l, RSTART + RLENGTH)
         p = match(l, /[;.]( |$)/); if (p) l = substr(l, 1, p - 1)
       }
       gsub(/[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]/, " ", l)   # dates are not ADR numbers
-      if (whole) { while (match(l, /[0-9]+/)) { supersedes = supersedes " " adrnum(substr(l, RSTART, RLENGTH)); l = substr(l, RSTART + RLENGTH) } }
-      else { while (match(l, /adr[- ]?[0-9]+/)) { supersedes = supersedes " " adrnum(substr(l, RSTART, RLENGTH)); l = substr(l, RSTART + RLENGTH) } }
+      partial = (l ~ /(^|[^a-z])(parts?|partly|partially|portions?|sections?|aspects?|pieces?) /)
+      refs = ""
+      if (whole && l ~ /^[ ,#0-9]*(and[ ,#0-9]*)*$/) { while (match(l, /[0-9]+/)) { refs = refs " " (substr(l, RSTART, RLENGTH) + 0); l = substr(l, RSTART + RLENGTH) } }
+      else { while (match(l, /adr[- ]?[0-9]+/)) { refs = refs " " adrnum(substr(l, RSTART, RLENGTH)); l = substr(l, RSTART + RLENGTH) } }
+      if (partial) psupersedes = psupersedes refs; else supersedes = supersedes refs
     }
     function short(s,   c, p) {   # at most ~300 characters, cut after a whole sentence when possible
       if (length(s) <= 300) return s
@@ -244,7 +249,7 @@ gen_adrs() {
       why = (context != "") ? context : conseq
       gsub(/\*\*|__/, "", why); why = trim(why)
       why = (why != "") ? short(why) " (" rel ")" : "see " rel
-      ID[N] = id; DEST[N] = dest; ST[N] = st; NUM[N] = adrnum(base); SUPS[N] = supersedes
+      ID[N] = id; DEST[N] = dest; ST[N] = st; NUM[N] = adrnum(base); SUPS[N] = supersedes; PSUPS[N] = psupersedes
       HEAD[N] = "---\nid: " id "\nkind: decision\nrule: " one(t) ": " one(d) "\nwhy: " one(why) \
         "\nwho: " (deciders != "" ? one(deciders) : "written in " rel) "\nwhen: @KEEP@\ndated: " (date != "" ? date : "@KEEP@") \
         "\nverified: @KEEP@\nrelease: \nrelease_base: \nscope: task\npaths: \ntask: " kw "\nmoment: \navoid: \nexpires_when: " \
@@ -254,11 +259,16 @@ gen_adrs() {
     function finish(   i, j, m, nn, a) {
       # Forward links: an agreed ADR that says it supersedes or replaces another retires that one.
       for (i = 1; i <= N; i++) {
-        if (ST[i] != "active" || SUPS[i] == "") continue
+        if (ST[i] != "active") continue
         nn = split(SUPS[i], a, " ")
         for (j = 1; j <= nn; j++) for (m = 1; m <= N; m++) {
           if (m == i || NUM[m] != a[j] + 0 || DEST[m] == "archive") continue
           DEST[m] = "archive"; ST[m] = "superseded"; REPL[m] = sprintf("ADR-%04d", NUM[i])
+        }
+        nn = split(PSUPS[i], a, " ")
+        for (j = 1; j <= nn; j++) for (m = 1; m <= N; m++) {
+          if (m == i || NUM[m] != a[j] + 0) continue
+          if (index(PART[m], sprintf("ADR-%04d", NUM[i])) == 0) PART[m] = PART[m] (PART[m] != "" ? ", " : "") sprintf("ADR-%04d", NUM[i])
         }
       }
       for (i = 1; i <= N; i++) {
