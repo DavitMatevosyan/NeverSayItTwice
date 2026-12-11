@@ -161,6 +161,32 @@ shown_once() {
   return 0
 }
 
+# --- Failed commands, within one session ------------------------------------------------------------
+# A failed command's shape and one cleaned-up error line are kept for the rest of the session only, in a
+# temp folder outside the project (nothing between sessions). What lasts is what Claude keeps with nsit learn.
+NSIT_SESSION_TMP="${TMPDIR:-/tmp}/never-say-it-twice-${UID:-0}"
+nsit_fail_file() { local id="${1:-none}"; printf '%s/%s.failed' "$NSIT_SESSION_TMP" "${id//[!A-Za-z0-9_-]/_}"; }
+
+# cmd_shape COMMAND: the command that matters, in at most 4 plain words: "cd app && npm test -- --watch" ->
+# "npm test -- --watch" -> "npm test --". Leading VAR=x, sudo, env and time are dropped; quoted text,
+# assignments and long tokens end it (they may hold values).
+cmd_shape() {
+  printf '%s\n' "$1" | awk '
+    { all = all " " $0 }
+    END {
+      n = split(all, seg, /&&|\|\||;|\|/)
+      for (i = n; i >= 1; i--) { s = seg[i]; gsub(/^[ \t]+|[ \t]+$/, "", s); if (s != "" && s !~ /^(cd|pushd|popd|export|source|set|\.)( |$)/) break }
+      if (i < 1) exit
+      m = split(s, w, /[ \t]+/); out = ""; k = 0; j = 1
+      while (j <= m && (w[j] ~ /^[A-Za-z_][A-Za-z0-9_]*=/ || w[j] ~ /^(sudo|env|time|command|exec)$/)) j++
+      for (; j <= m && k < 4; j++) {
+        if (w[j] !~ /^[A-Za-z0-9_.:@\/+-]+$/ || length(w[j]) > 40) break
+        out = out (k ? " " : "") w[j]; k++
+      }
+      print out
+    }'
+}
+
 # nsit_index: one record per stored entry, all read in a single awk run (fast with hundreds of entries).
 # Fields, separated by \037:
 #   dir file id kind status scope dated when verified who why rule term means aka name how anchors
