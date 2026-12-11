@@ -155,3 +155,29 @@ lacks "$out" "hunter2x"
 lacks "$out" "abc123def"
 lacks "$out" "plainword"
 cleanup_project
+
+t ".env values of ordinary names (the project's own name) are not hidden, and paths stay intact"
+new_project plain
+printf 'POSTGRES_USER=shopapp\nPOSTGRES_DB=shopapp\nPOSTGRES_PASSWORD=shopapp-dev-pw\nJWT_SIGNING=k\nRANDOM_THING=a8f3k2m9q7w1z5x0\n' > "$PROJECT/.env"
+mkdir -p "$PROJECT/docs/adr"
+printf '# ADR-0016: shopapp tracks itself\n\n- **Status:** Agreed\n\n## Decision\n\nThe shopapp project tracks its own work; the dev password is shopapp-dev-pw.\n' > "$PROJECT/docs/adr/0016-shopapp-tracks-itself.md"
+out="$(nsit scan)"
+lacks "$out" "may be stale"
+f="$(nsit show adr-0016-shopapp-tracks-itself)"
+contains "$f" "anchors: docs/adr/0016-shopapp-tracks-itself.md"
+contains "$f" "source: docs/adr/0016-shopapp-tracks-itself.md"
+contains "$f" "rule: shopapp tracks itself: The shopapp project tracks its own work"
+lacks "$f" "shopapp-dev-pw"
+out="$(printf 'id a8f3k2m9q7w1z5x0 here\n' | nsit redact)"
+lacks "$out" "a8f3k2m9q7w1z5x0"
+cleanup_project
+
+t "parallel nsit commands don't trip over each other's map file"
+new_project plain
+add_bold_adrs 12
+nsit scan >/dev/null
+errs="$( (nsit map >/dev/null & nsit map >/dev/null & nsit scan >/dev/null & nsit map >/dev/null & wait) 2>&1 )"
+is_empty "$errs"
+exists "$PROJECT/.claude/nsit/map.md"
+is_empty "$(ls "$PROJECT"/.claude/nsit/state/ | grep 'map.md.new')"
+cleanup_project

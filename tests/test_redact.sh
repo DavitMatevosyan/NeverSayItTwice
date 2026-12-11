@@ -16,11 +16,13 @@ lacks "$out" "opensesame123"
 lacks "$out" "abcdef123456"
 
 t "redact removes values found in .env files, not in .env.example"
-printf 'MY_SETTING=plainvalue987\n' > "$PROJECT/.env.local"
+printf 'MY_SETTING=plainvalue987\nAPP_SECRET=justletters\nAPP_NAME=shopapp\n' > "$PROJECT/.env.local"
 printf 'OTHER=examplevalue555\n' > "$PROJECT/.env.example"
-out="$(printf 'use plainvalue987 and examplevalue555\n' | nsit redact)"
+out="$(printf 'use plainvalue987 and examplevalue555 and justletters in shopapp\n' | nsit redact)"
 lacks "$out" "plainvalue987"
+lacks "$out" "justletters"
 contains "$out" "examplevalue555"
+contains "$out" "shopapp"
 
 t "add stores no secret in the rule or the backup"
 gh="$(fake_secret github)"
@@ -28,5 +30,7 @@ out="$(nsit add --rule "Deploy with token $gh and plainvalue987" --why "DB_PASSW
 contains "$out" "looked like a secret"
 hits="$(grep -rlE "$gh|plainvalue987|opensesame123" "$PROJECT/.claude" "$CLAUDE_PLUGIN_DATA" 2>/dev/null)"
 is_empty "$hits"
+t "a secret never becomes part of a file name"
+is_empty "$(find "$PROJECT/.claude" "$CLAUDE_PLUGIN_DATA" | grep -iE "bbbbbbbbbbbbbbbbbbbb|plainvalue987")"
 
 cleanup_project

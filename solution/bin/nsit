@@ -113,7 +113,7 @@ cmd_add() {
   release="$(parse_release "$release")" || exit 1
   [ -n "$who" ] || who="$(git config user.name 2>/dev/null || true)"
   [ -n "$who" ] || who="the person in the session"
-  [ -n "$id" ] || id="$(slug "$rule")"
+  [ -n "$id" ] || id="$(slug "$(clean "$rule")")"   # from the redacted text: a secret must not become a file name
   id="$(slug "$id")"
   [ -n "$id" ] || die "could not make an id from the rule"
 
@@ -159,7 +159,7 @@ cmd_term() {
   [ -z "$dated" ] || valid_date "$dated" || die "--dated must be YYYY-MM-DD"
   [ -n "$who" ] || who="$(git config user.name 2>/dev/null || true)"
   [ -n "$who" ] || who="the person in the session"
-  id="$(slug "term-${id:-$name}")"
+  id="$(slug "term-$(clean "${id:-$name}")")"
   nsit_init_store || die "cannot create $NSIT_DIR"
   ! find_entry "$id" >/dev/null || die "term '$name' already exists ($id): update it instead of adding another"
   write_entry "$NSIT_TERMS/$id.md" "$name: $means" \
@@ -187,7 +187,7 @@ cmd_logic() {
   [ -z "$dated" ] || valid_date "$dated" || die "--dated must be YYYY-MM-DD"
   [ -n "$who" ] || who="$(git config user.name 2>/dev/null || true)"
   [ -n "$who" ] || who="Claude, from reading the code"
-  id="$(slug "logic-${id:-$name}")"
+  id="$(slug "logic-$(clean "${id:-$name}")")"
   nsit_init_store || die "cannot create $NSIT_DIR"
   ! find_entry "$id" >/dev/null || die "logic note '$name' already exists ($id): update it instead of adding another"
   write_entry "$NSIT_LOGIC/$id.md" "$name: $how" \
@@ -383,7 +383,9 @@ EOF_IDX
 build_map() {
   [ -d "$NSIT_DIR" ] || return 0
   local rec tmp dec="" prop="" terms="" logic="" retired="" rel
-  tmp="$NSIT_STATE/map.md.new"
+  # A temp file per process: two nsit commands at once (Claude often runs them in parallel) must not
+  # rename each other's file.
+  tmp="$NSIT_STATE/map.md.new.$$"
   mkdir -p "$NSIT_STATE" 2>/dev/null || return 0
   while IFS= read -r rec; do
     [ -n "$rec" ] || continue
@@ -434,7 +436,7 @@ EOF_IDX
     echo
     if [ -n "$retired" ]; then printf '%s' "$retired"; else echo "None."; fi
   } > "$tmp" 2>/dev/null || { rm -f "$tmp"; return 0; }
-  if [ -e "$NSIT_MAP" ] && cmp -s "$tmp" "$NSIT_MAP"; then rm -f "$tmp"; else mv -f "$tmp" "$NSIT_MAP"; fi
+  if [ -e "$NSIT_MAP" ] && cmp -s "$tmp" "$NSIT_MAP"; then rm -f "$tmp"; else mv -f "$tmp" "$NSIT_MAP" 2>/dev/null || rm -f "$tmp"; fi
 }
 
 # Does the project have code worth explaining? (A source file near the top; bash globs, no processes.)
@@ -452,7 +454,7 @@ cmd_scan() {
   [ "${1:-}" = "--quiet" ] && quiet=1
   SCAN_CHANGED=""
   # Half-written files from a session that was stopped mid-write.
-  [ -d "$NSIT_DIR" ] && find "$NSIT_DIR" -name '*.tmp.*' -mmin +1 -exec rm -f {} + 2>/dev/null
+  [ -d "$NSIT_DIR" ] && find "$NSIT_DIR" \( -name '*.tmp.*' -o -name 'map.md.new*' \) -mmin +1 -exec rm -f {} + 2>/dev/null
   out="$(
     scan_import
     if [ -d "$NSIT_DIR" ]; then scan_release_bound; scan_verify; fi
