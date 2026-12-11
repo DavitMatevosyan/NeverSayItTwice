@@ -123,4 +123,7 @@ tests/
 - Build in WSL or Linux; `.gitattributes` keeps LF line endings.
 - `solution/bin/nsit` must be committed as executable: `git add --chmod=+x solution/bin/nsit`.
 - Run `tests/run` after every change, and `./check` before hand-in.
+- macOS ships bash 3.2. Run the tests under it too: `docker run --rm -v "$PWD":/w -w /w bash:3.2 bash tests/run`
+  (BusyBox tools, no git, so the git cases fail there; everything else must pass). Things bash 3.2 gets wrong:
+  a `case` inside `$( )` doesn't parse, and `${var//x/y}` on long text is very slow (seconds per call).
 - Bump `version` in `solution/.claude-plugin/plugin.json` with every change to `solution/`, or `/plugin update` keeps the old cached copy.
