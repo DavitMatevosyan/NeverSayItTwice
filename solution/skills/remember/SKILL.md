@@ -45,7 +45,9 @@ Add `--dated YYYY-MM-DD` when the decision was made on another day than today.
 Terms and definitions, and how a part of the code works, go in the project map: see the map skill.
 
 Add `--expires-when` when the rule has an end: `date:2026-12-10`, `merged:feature/redesign`, `tag:v2.0`,
-`file-exists:<path>`, `file-missing:<path>`.
+`file-exists:<path>`, `file-missing:<path>`. "Leave that page alone until the redesign is merged" is
+`--expires-when merged:<the redesign branch>`: ask for the branch name if it wasn't said. The rule retires
+on its own at the next session start once the condition is met; `nsit check` does it now.
 
 Add `--avoid` with a command regex or path glob when the rule forbids an action, so it can be blocked
 if it keeps getting broken. Add `--anchors` with the paths or names the rule depends on, so it can be
