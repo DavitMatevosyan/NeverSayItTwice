@@ -221,25 +221,41 @@ nsit_redact_patterns() {
     -e 's/([A-Za-z0-9_]*(SECRET|TOKEN|PASSWORD|PASSWD|API_?KEY|PRIVATE_?KEY|secret|token|password|api_?key)[A-Za-z0-9_]*[ \t]*:[ \t]*)[^ \t]*[0-9][^ \t]*/\1[redacted]/g'
 }
 
-# Any value that appears in the project's .env files (examples excluded).
+# Values from the project's .env files (examples excluded) that may be secrets: every value of a secret-like
+# name (PASSWORD, SECRET, TOKEN, KEY, AUTH, CONNECTION, URL, ...), and every value of any name that is not a
+# plain word (digits, symbols, or 24+ characters). Only a plain word under an ordinary name, such as
+# POSTGRES_DB=shop, APP_NAME=shop or ASPNETCORE_ENVIRONMENT=Development, is kept: hiding it would hide every
+# mention of the project's own name, and break file paths. Path fields (anchors, source) are file paths in the repo, never secrets,
+# and are left alone so staleness checks still find the files.
 nsit_redact_env_values() {
-  local root files
+  local root f files=""
   root="$(nsit_project_dir)"
-  files="$(ls "$root"/.env "$root"/.env.* 2>/dev/null | grep -vE '\.(example|sample|template)$' || true)"
+  for f in "$root"/.env "$root"/.env.*; do
+    [ -f "$f" ] || continue
+    case "$f" in *.example|*.sample|*.template) continue ;; esac
+    files="$files${files:+
+}$f"
+  done
   if [ -z "$files" ]; then cat; return; fi
   awk -v files="$files" '
     BEGIN {
       n = split(files, f, "\n")
       for (i = 1; i <= n; i++) {
         while ((getline line < f[i]) > 0) {
+          sub(/\r$/, "", line)
           if (line ~ /^[ \t]*#/ || index(line, "=") == 0) continue
+          k = substr(line, 1, index(line, "=") - 1); sub(/^[ \t]*export[ \t]+/, "", k)
           v = substr(line, index(line, "=") + 1)
-          gsub(/^[ \t"\047]+|[ \t"\047\r]+$/, "", v)
-          if (length(v) >= 6) vals[++m] = v
+          gsub(/^[ \t"\047]+|[ \t"\047]+$/, "", v)
+          if (length(v) < 6) continue
+          secret_name = (toupper(k) ~ /PASS|PWD|SECRET|TOKEN|KEY|CREDENTIAL|AUTH|PRIVATE|SALT|CERT|DSN|CONN|URL|COOKIE|SESSION|SIGN|WEBHOOK/)
+          plain_word = (v ~ /^[A-Za-z][A-Za-z._-]*$/ && length(v) < 24)
+          if (secret_name || !plain_word) vals[++m] = v
         }
         close(f[i])
       }
     }
+    /^(anchors|source): / { print; next }
     {
       for (j = 1; j <= m; j++) {
         out = ""; rest = $0
