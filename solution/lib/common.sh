@@ -222,6 +222,21 @@ nsit_index() {
   ' "$@"
 }
 
+# --- Breaks: a rule's `avoid` pattern hit again --------------------------------------------------------
+# state/breaks holds "id count" per rule, per machine, across sessions (state/ is git-ignored). After
+# NSIT_MAX_BREAKS breaks the rule is blocked until the person lifts it (/never-say-it-twice:allow ID).
+NSIT_MAX_BREAKS=2
+NSIT_BREAKS="$NSIT_STATE/breaks"
+breaks_of() { [ -f "$NSIT_BREAKS" ] && awk -v id="$1" '$1 == id { print $2; f = 1 } END { if (!f) print 0 }' "$NSIT_BREAKS" || echo 0; }
+# breaks_set ID N: N = 0 removes the line.
+breaks_set() {
+  mkdir -p "$NSIT_STATE" 2>/dev/null || return 0
+  { [ -f "$NSIT_BREAKS" ] && awk -v id="$1" '$1 != id' "$NSIT_BREAKS"; [ "$2" -gt 0 ] && printf '%s %s\n' "$1" "$2"; } \
+    | write_atomic "$NSIT_BREAKS"
+}
+# blocked_ids: the rules blocked now, one per line.
+blocked_ids() { [ -f "$NSIT_BREAKS" ] && awk -v m="$NSIT_MAX_BREAKS" '$2 > m { print $1 }' "$NSIT_BREAKS"; return 0; }
+
 # scoped_records: the active entries that are shown at a moment, in one awk run, one per line, fields \037:
 #   kind id scope paths moment task origin line
 # kind decision (scope paths, moment or task) or logic; `line` is the text to show, ready to print.
@@ -237,9 +252,12 @@ scoped_records() {
       if (kind == "logic") {
         line = "- " V["name"] ": " V["how"] (V["why"] != "" ? " Why: " V["why"] : "") " (" V["who"] ", " V["dated"] ")"
         print "logic\037" V["id"] "\037\037" V["anchors"] "\037\037\037" V["origin"] "\037" line
-      } else if (kind == "decision" && V["scope"] ~ /^(paths|moment|task)$/) {
+      } else if (kind == "decision") {
         line = "- " V["rule"] " (why: " V["why"] "; " V["who"] ", " V["dated"] ") [" V["id"] "]"
-        print "decision\037" V["id"] "\037" V["scope"] "\037" V["paths"] "\037" V["moment"] "\037" V["task"] "\037" V["origin"] "\037" line
+        # A rule with something to avoid: kind "avoid", the pattern in the moment field (listed first).
+        if (V["avoid"] != "") print "avoid\037" V["id"] "\037" V["scope"] "\037\037" V["avoid"] "\037\037" V["origin"] "\037" line
+        if (V["scope"] ~ /^(paths|moment|task)$/)
+          print "decision\037" V["id"] "\037" V["scope"] "\037" V["paths"] "\037" V["moment"] "\037" V["task"] "\037" V["origin"] "\037" line
       }
     }
     FNR == 1 { flush(); cur = FILENAME; split("", V); fm = 0; if ($0 == "---") { fm = 1; next } }

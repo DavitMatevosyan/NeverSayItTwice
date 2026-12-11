@@ -22,7 +22,7 @@ nsit: the project map (decisions, terms, key logic) with who, when and why
   nsit add --rule TEXT --why TEXT [--who NAME] [--dated YYYY-MM-DD] [--release pre|post[:VERSION]]
            [--scope global|paths|task|moment] [--paths 'src/api/**'] [--task 'release,deploy']
            [--moment 'Bash(git push*)'] [--avoid PATTERN] [--expires-when COND] [--anchors 'path,..'] [--id SLUG]
-           [--separate]
+           [--separate] [--source session|CLAUDE.md]
                                a decision. --release pre: applies until that release ships;
                                post: applies only once it has shipped. No VERSION = the next release.
                                Saying the same thing again adds nothing; a decision on a subject that
@@ -117,7 +117,7 @@ common_opts_help="(ask the person why, once, if they didn't say)"
 
 cmd_add() {
   local rule="" why="" who="" scope="global" paths="" task="" moment="" avoid="" expires="" anchors="" id=""
-  local dated="" release="" separate="" match kind mid mrule same=""
+  local dated="" release="" separate="" match kind mid mrule same="" source="session"
   while [ $# -gt 0 ]; do
     [ "$1" = --separate ] || [ $# -ge 2 ] || die "option $1 needs a value"
     case "$1" in
@@ -125,6 +125,7 @@ cmd_add() {
       --paths) paths="$2" ;; --task) task="$2" ;; --moment) moment="$2" ;; --avoid) avoid="$2" ;;
       --expires-when) expires="$2" ;; --anchors) anchors="$2" ;; --id) id="$2" ;;
       --dated) dated="$2" ;; --release) release="$2" ;;
+      --source) case "$2" in session|CLAUDE.md|.claude/CLAUDE.md) source="$2" ;; *) die "--source must be session or CLAUDE.md" ;; esac ;;
       --separate) separate=1; shift; continue ;;
       *) die "unknown option for add: $1" ;;
     esac
@@ -183,7 +184,7 @@ Why: $why" \
     "id=$id" "kind=decision" "rule=$rule" "why=$why" "who=$who" "when=$(nsit_now)" \
     "dated=${dated:-$(nsit_today)}" "verified=$(nsit_today)" "release=$release" "release_base=$base" \
     "scope=$scope" "paths=$paths" "task=$task" "moment=$moment" "avoid=$avoid" "expires_when=$expires" \
-    "anchors=$anchors" "source=session" "status=$status"
+    "anchors=$anchors" "source=$source" "status=$status"
   nsit_backup
   echo "nsit: saved decision $id (.claude/nsit/rules/$id.md)$( [ -z "$release" ] || echo ", release $release")"
 }
@@ -254,6 +255,9 @@ cmd_supersede() {
   shift
   f="$(find_entry "$old")" || die "no entry '$old' (see nsit list)"
   case "$f" in "$NSIT_ARCHIVE"/*) die "'$old' is already retired" ;; esac
+  if [ "$(breaks_of "$old")" -gt "$NSIT_MAX_BREAKS" ]; then
+    die "'$old' is blocked after being broken $(breaks_of "$old") times. Only the person can lift that: ask them to run /never-say-it-twice:allow $old first."
+  fi
   if [ "${1:-}" = "--by" ]; then
     [ -n "${2:-}" ] || die "--by needs the id of the entry that replaces it"
     by="$2"; shift 2
@@ -353,6 +357,8 @@ EOF_IDX
   [ "$scoped" -eq 0 ] || echo "$scoped more decision(s) apply only to certain folders, tasks or commands; they appear when relevant."
   [ "$waiting" -eq 0 ] || echo "$waiting decision(s) start only after a release ships."
   [ "$proposed" -eq 0 ] || echo "$proposed proposed decision(s) are not agreed yet; see the map."
+  local b
+  for b in $(blocked_ids); do echo "Blocked after repeated breaks: $b (only the person lifts it: /never-say-it-twice:allow $b)."; done
   if [ "$nterms" -gt 0 ]; then
     echo "Project terms ($nterms): $terms$( [ "$nterms" -le 20 ] || echo ", ...") - definitions appear when a prompt uses them; \`nsit map\` lists all."
   fi
