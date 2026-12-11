@@ -68,6 +68,46 @@ EOF_TERMS
   [ -z "$defs" ] || printf 'never-say-it-twice: project terms in this message, as this project uses them:\n%s' "$defs"
 fi
 
-# TODO(job 3): print active rules with scope "task" whose keywords appear in the prompt.
+# Decisions for the kind of task this prompt is about (scope "task", keywords in `task`), once per session.
+# A rule saved in a session needs one of its keywords; a decision read from an ADR (keywords taken from its
+# title) needs two, so a common word like "backend" alone doesn't pull in every ADR. At most 3 per prompt,
+# the best matches first.
+if ls "$NSIT_RULES"/*.md >/dev/null 2>&1; then
+  picked="" n=0
+  while IFS="$US" read -r hits id line; do
+    [ -n "$id" ] || continue
+    [ "$n" -lt 3 ] || break
+    shown_once "$session" "$id" || continue
+    picked="$picked$line$NL"; n=$((n + 1))
+  done <<EOF_TASK
+$(PROMPT="$prompt" awk '
+  function word(c) { return c ~ /[a-z0-9_]/ }
+  function uses(text, name,   p, rest, off, before, after) {
+    rest = text; off = 0
+    while ((p = index(rest, name)) > 0) {
+      before = (off + p > 1) ? substr(text, off + p - 1, 1) : " "
+      after = substr(text, off + p + length(name), 1)
+      if (after == "s") after = substr(text, off + p + length(name) + 1, 1)
+      if (!word(before) && !word(after)) return 1
+      off += p; rest = substr(rest, p + 1)
+    }
+    return 0
+  }
+  function flush(   n, i, k, a, hits, need) {
+    if (cur == "" || V["status"] != "active" || V["scope"] != "task" || V["task"] == "") return
+    n = split(V["task"], a, ","); hits = 0; k = 0
+    for (i = 1; i <= n; i++) { gsub(/^[ \t]+|[ \t]+$/, "", a[i]); a[i] = tolower(a[i]); if (a[i] == "") continue; k++; if (uses(text, a[i])) hits++ }
+    need = (V["origin"] == "scan" && k > 1) ? 2 : 1
+    if (hits >= need) print hits "\037" V["id"] "\037- " V["rule"] " (why: " V["why"] "; " V["who"] ", " V["dated"] ") [" V["id"] "]"
+  }
+  BEGIN { text = tolower(ENVIRON["PROMPT"]) }
+  FNR == 1 { flush(); cur = FILENAME; split("", V); fm = 0; if ($0 == "---") { fm = 1; next } }
+  fm && $0 == "---" { fm = 0; next }
+  fm { i = index($0, ":"); if (i) { k = substr($0, 1, i - 1); v = substr($0, i + 1); sub(/^ /, "", v); V[k] = v } }
+  END { flush() }
+' "$NSIT_RULES"/*.md | sort -t "$US" -k1,1nr)
+EOF_TASK
+  [ -z "$picked" ] || printf 'never-say-it-twice: decisions this project made for this kind of task:\n%s' "$picked"
+fi
 # TODO(job 6): if this is a correction of a rule that was broken again, ask Claude to add an `avoid` pattern.
 exit 0
