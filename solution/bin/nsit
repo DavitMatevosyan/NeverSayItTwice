@@ -117,7 +117,7 @@ common_opts_help="(ask the person why, once, if they didn't say)"
 
 cmd_add() {
   local rule="" why="" who="" scope="global" paths="" task="" moment="" avoid="" expires="" anchors="" id=""
-  local dated="" release="" separate="" match kind mid mrule same="" source="session"
+  local dated="" release="" separate="" match kind mid mrule same="" source="session" where=""
   while [ $# -gt 0 ]; do
     [ "$1" = --separate ] || [ $# -ge 2 ] || die "option $1 needs a value"
     case "$1" in
@@ -148,6 +148,11 @@ cmd_add() {
   # already has one replaces it (supersede) instead of standing next to it. NSIT_REPLACING: the entry
   # `nsit supersede` is retiring, which doesn't count.
   if [ -z "$separate" ]; then
+    # (Not a `case` inside $( ): bash 3.2, the macOS default, can't parse one there.)
+    where=""
+    [ "$scope" = paths ] && where="$paths"
+    [ "$scope" = moment ] && where="$moment"
+    [ "$scope" = task ] && where="$task"
     while IFS="$US" read -r kind mid mrule; do
       [ -n "$mid" ] || continue
       if [ "$kind" = dup ]; then
@@ -156,8 +161,7 @@ cmd_add() {
       fi
       same="$same  - $mid: $mrule$NL"
     done <<EOF_SAME
-$(case "$scope" in paths) w="$paths" ;; moment) w="$moment" ;; task) w="$task" ;; *) w="" ;; esac
-  same_subject "$rule" "$anchors" "${NSIT_REPLACING:-}" "$scope" "$w" "$release")
+$(same_subject "$rule" "$anchors" "${NSIT_REPLACING:-}" "$scope" "$where" "$release")
 EOF_SAME
     if [ -n "$same" ]; then
       printf 'nsit: not added. A decision on the same subject already exists:\n%s' "$same" >&2
@@ -490,7 +494,8 @@ EOF_ADR
 $(scan_doc_files "$NSIT_PROJECT")
 EOF_DOC
   gen="$gen${gen:+$NL}$(gen_terms "$NSIT_PROJECT" "$@")"
-  [ -n "${gen//$NL/}" ] || return 0
+  # Anything found? (A pattern test, not ${gen//...}: that is very slow on long text in bash 3.2.)
+  case "$gen" in *[![:space:]]*) ;; *) return 0 ;; esac
   nsit_init_store || return 0
   out="$(printf '%s\n' "$gen" | nsit_redact | write_generated)"
   [ -n "$out" ] || return 0
@@ -525,10 +530,12 @@ NSIT_SKIP_DIRS=".git node_modules .claude vendor dist build target bin obj .venv
 # found_symbols FILE: which of the names listed in FILE (one per line) appear as whole words in the project's
 # files. One grep for all names.
 found_symbols() {
-  local d list="$1"
-  set --
-  for d in $NSIT_SKIP_DIRS; do set -- "$@" "--exclude-dir=$d"; done
-  grep -rIohwF "$@" -f "$list" "$NSIT_PROJECT" 2>/dev/null | sort -u
+  local d list="$1" first=1
+  # find + grep rather than grep --exclude-dir, which not every grep has (BusyBox).
+  set -- "$NSIT_PROJECT" "("
+  for d in $NSIT_SKIP_DIRS; do [ -n "$first" ] || set -- "$@" -o; set -- "$@" -name "$d"; first=""; done
+  set -- "$@" ")" -prune -o -type f -exec grep -IohwF -f "$list" {} +
+  find "$@" 2>/dev/null | sort -u
 }
 
 # Anchors still there? Refresh `verified` (at most weekly, to keep git diffs quiet) or report what's missing.
