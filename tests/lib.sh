@@ -185,3 +185,59 @@ git_tag() {
     && git -c user.name=Tester -c user.email=tester@example.invalid commit -qm "release $1" --allow-empty \
     && git tag "$1" )
 }
+
+# add_bold_adrs N: N ADRs in the "- **Status:** / - **Date:** / - **Deciders:**" list style, with long status
+# lines, a template, and every status a real project uses. Text is made up; only the layout is copied.
+add_bold_adrs() {
+  local n="$1" i num status
+  mkdir -p "$PROJECT/docs/adr"
+  cat > "$PROJECT/docs/adr/0000-template.md" <<'DOC'
+# ADR-NNNN: Title
+
+- **Status:** Proposed | Agreed | Rejected | Superseded by ADR-NNNN
+- **Date:** YYYY-MM-DD
+- **Deciders:** Ann, Claude
+
+## Context
+
+What is the problem?
+
+## Decision
+
+What we decided, stated in one or two sentences.
+DOC
+  i=1
+  while [ "$i" -le "$n" ]; do
+    num="$(printf '%04d' "$i")"
+    case $((i % 6)) in
+      0) status="Proposed" ;;
+      1) status="Agreed" ;;
+      2) status="Agreed. The requirement is Ann's (ABC-$i: a long explanation, with a date 2026-11-16, \"quotes\" and a; semicolon); the details were decided by Claude under ADR-0003." ;;
+      3) status="Agreed; partly superseded by ADR-0004 (merging and deploying)" ;;
+      4) status="Deferred (2026-10-30) · was Agreed · to be superseded by ADR-0005 once it is Agreed" ;;
+      5) status="Superseded by ADR-0006 (2026-11-25: removed). Was Agreed." ;;
+    esac
+    cat > "$PROJECT/docs/adr/$num-topic-number-$i.md" <<DOC
+# ADR-$num: Topic $i — a dash, \`code\` and **bold** in the title
+
+- **Status:** $status
+- **Date:** 2026-10-$(printf '%02d' $(( (i % 28) + 1 ))) (agreed in planning, 2026-10-05)
+- **Deciders:** Ann, Claude
+
+## Context
+
+Why topic $i needed deciding. This paragraph must not end up in the decision.
+
+## Decision
+
+The service for topic $i is a single deployable **modular monolith** (minimal APIs, code-first, \`org_id\` everywhere); the frontend stays on **Vite**.
+
+- Each module owns its schema.
+
+## Consequences
+
+- One deploy.
+DOC
+    i=$((i + 1))
+  done
+}

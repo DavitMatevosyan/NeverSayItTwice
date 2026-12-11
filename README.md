@@ -22,7 +22,7 @@ To try it from a checkout: `./try-plugin ~/some-project`.
 | Job | How | Status |
 |---|---|---|
 | Remember what was agreed, and why | `UserPromptSubmit` spots decisions said in passing; the `remember` skill saves them with `nsit add` (rule, why, who, when); `SessionStart` brings back the project-wide ones. | started |
-| Learn the project (project map) | `SessionStart` runs `nsit scan`: it reads what the project already states (version, git tags, dated CHANGELOG, Glossary sections, ADRs) and keeps it as dated decisions and terms. The `map` skill has Claude keep key logic (how a part of the code works, tied to its files) and terms. Decisions can be tied to a release (`--release pre:2.0` / `post:2.0`) and retire or start on their own. Terms come back when a prompt uses them, key logic when its files are opened. | built |
+| Learn the project (project map) | `SessionStart` runs `nsit scan`: it reads what the project already states (version, git tags, dated CHANGELOG, the current stage named in CLAUDE.md or README, Glossary sections, ADRs) and keeps it as dated decisions and terms. ADR entries follow their ADR: proposed ones are listed as proposed, superseded, deferred or rejected ones move to the archive, and an edited ADR updates its entry. The `map` skill has Claude keep key logic (how a part of the code works, tied to its files) and terms. Decisions can be tied to a release (`--release pre:2.0` / `post:2.0`) and retire or start on their own. Terms come back when a prompt uses them, key logic when its files are opened. | built |
 | Know when a rule stops applying | Each rule can carry `expires_when` (date, merged branch, tag, file exists/missing) and `anchors`; `SessionStart` archives expired rules and flags rules whose anchors left the code. | TODO |
 | Apply a rule only where it belongs | Rules are scoped `global`, `paths`, `task` or `moment`; `PreToolUse` and `UserPromptSubmit` show only the matching ones. | TODO |
 | Learn from what went wrong | `PostToolUseFailure` keeps a fingerprint of a failed command; when the right way is found it is kept with `nsit learn` and shown before the same mistake next time. | TODO |
@@ -49,7 +49,9 @@ was saved) and `verified` (when the plugin last saw its files still there, refre
 Nothing is written to a project until there is something to keep: an empty folder stays empty until the first
 saved entry, and a project with no glossary, ADRs or saved entries gets no `.claude/nsit/`. The scan reads only
 a fixed set of files (top-level and `docs/` markdown up to 60 files, ADR folders, CHANGELOG, manifests), never
-the whole tree, so it stays fast on a large monolith.
+the whole tree, and parses all ADRs in one `awk` run and all glossaries in another, so session start stays well
+inside the hook time limit on a large monolith and on Windows, where starting a process is slow (38 ADRs: about
+0.3 s on Linux).
 | `CLAUDE.md` | Only when you accept an edit Claude proposes (replacing a line, not adding one). |
 
 **Secrets:** every value passes through `nsit redact` before it is written: known key and token shapes,

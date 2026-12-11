@@ -42,14 +42,12 @@ nsit_init_store() {
   [ -e "$NSIT_DIR/.gitignore" ] || printf '# never-say-it-twice: rules/ and archive/ are worth committing; state/ is per machine.\nstate/\n' > "$NSIT_DIR/.gitignore"
 }
 
-# Copy the project store to the backup (after every write).
+# Copy the project store to the backup (after every write). Three processes, however many entries.
 nsit_backup() {
-  local k
-  for k in $NSIT_KINDS; do
-    mkdir -p "$NSIT_BACKUP/$k" 2>/dev/null || return 0
-    rm -f "$NSIT_BACKUP/$k"/*.md 2>/dev/null
-    cp "$NSIT_DIR/$k"/*.md "$NSIT_BACKUP/$k/" 2>/dev/null
-  done
+  [ -d "$NSIT_DIR" ] || return 0
+  rm -rf "$NSIT_BACKUP" 2>/dev/null
+  mkdir -p "$NSIT_BACKUP" 2>/dev/null || return 0
+  ( cd "$NSIT_DIR" && cp -R rules terms logic archive "$NSIT_BACKUP/" ) 2>/dev/null
   return 0
 }
 
@@ -159,6 +157,41 @@ shown_once() {
   return 0
 }
 
+# nsit_index: one record per stored entry, all read in a single awk run (fast with hundreds of entries).
+# Fields, separated by \037:
+#   dir file id kind status scope dated when verified who why rule term means aka name how anchors
+#   release release_base end_reason task origin
+NSIT_INDEX_FIELDS="dir file id kind status scope dated when verified who why rule term means aka name how anchors release release_base end_reason task origin"
+nsit_index() {
+  local f
+  set --
+  for f in "$NSIT_DIR"/rules/*.md "$NSIT_DIR"/terms/*.md "$NSIT_DIR"/logic/*.md "$NSIT_DIR"/archive/*.md; do
+    [ -f "$f" ] && set -- "$@" "$f"
+  done
+  [ $# -gt 0 ] || return 0
+  awk -v fields="$NSIT_INDEX_FIELDS" '
+    BEGIN { n = split(fields, F, " ") }
+    function flush(   i, out) {
+      if (cur == "") return
+      out = ""
+      for (i = 1; i <= n; i++) {
+        v = (F[i] == "dir") ? dirn : (F[i] == "file") ? cur : V[F[i]]
+        if (F[i] == "kind" && v == "") v = "decision"
+        out = out (i > 1 ? "\037" : "") v
+      }
+      print out
+    }
+    FNR == 1 {
+      flush(); cur = FILENAME; split("", V); fm = 0
+      dirn = cur; sub(/\/[^\/]*$/, "", dirn); sub(/^.*\//, "", dirn)
+      if ($0 == "---") { fm = 1; next }
+    }
+    fm && $0 == "---" { fm = 0; next }
+    fm { i = index($0, ":"); if (i) { k = substr($0, 1, i - 1); v = substr($0, i + 1); sub(/^ /, "", v); V[k] = v } }
+    END { flush() }
+  ' "$@"
+}
+
 # rule_get FILE KEY: one frontmatter value of a rule file.
 rule_get() {
   awk -v k="$2" '
@@ -171,7 +204,8 @@ rule_get() {
 # --- Never keep a secret -------------------------------------------------------------------
 # Everything the plugin writes goes through nsit_redact first.
 
-# Secret shapes (the ones ./check looks for, plus NAME=value assignments for secret-like names).
+# Secret shapes (the ones ./check looks for, plus assignments for secret-like names: `NAME=value` always,
+# `name: value` only when the value has a digit, so prose like "theme tokens: Components take..." survives).
 nsit_redact_patterns() {
   sed -E \
     -e 's/sk-(ant-)?[A-Za-z0-9_-]{20,}/[redacted]/g' \
@@ -183,7 +217,8 @@ nsit_redact_patterns() {
     -e 's/-----BEGIN [A-Z ]*PRIVATE KEY-----.*/[redacted]/' \
     -e 's#([a-z][a-z0-9+.-]*://)[^/[:space:]:@]+:[^/[:space:]@]+@#\1[redacted]@#g' \
     -e 's#([Bb]earer )[A-Za-z0-9._~+/-]{20,}#\1[redacted]#g' \
-    -e 's/([A-Za-z0-9_]*(SECRET|TOKEN|PASSWORD|PASSWD|API_?KEY|PRIVATE_?KEY|secret|token|password|api_?key)[A-Za-z0-9_]*[ \t]*[=:][ \t]*)[^ \t]+/\1[redacted]/g'
+    -e 's/([A-Za-z0-9_]*(SECRET|TOKEN|PASSWORD|PASSWD|API_?KEY|PRIVATE_?KEY|secret|token|password|api_?key)[A-Za-z0-9_]*[ \t]*=[ \t]*)[^ \t]+/\1[redacted]/g' \
+    -e 's/([A-Za-z0-9_]*(SECRET|TOKEN|PASSWORD|PASSWD|API_?KEY|PRIVATE_?KEY|secret|token|password|api_?key)[A-Za-z0-9_]*[ \t]*:[ \t]*)[^ \t]*[0-9][^ \t]*/\1[redacted]/g'
 }
 
 # Any value that appears in the project's .env files (examples excluded).
